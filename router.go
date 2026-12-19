@@ -66,6 +66,7 @@ func (a *App) collect(ctx context.Context, kind, path string) {
 			if resp != nil {
 				message = fmt.Sprintf("HTTP %d，正在重试", resp.StatusCode)
 			}
+			a.mark(kind, "connect_failed")
 			a.health(kind, false, message)
 			select {
 			case <-ctx.Done():
@@ -78,6 +79,7 @@ func (a *App) collect(ctx context.Context, kind, path string) {
 			continue
 		}
 		backoff = time.Second
+		a.mark(kind, "connected")
 		a.health(kind, true, "")
 		conn.SetReadLimit(8 << 20)
 		stop := make(chan struct{})
@@ -108,19 +110,29 @@ func (a *App) collect(ctx context.Context, kind, path string) {
 					a.mu.Lock()
 					a.unparsed++
 					a.mu.Unlock()
+					a.mark(kind, "unparsed")
+					continue
 				}
 			}
 			if e != nil {
+				a.mark(kind, "unparsed")
 				a.health(kind, true, "部分数据无法解析")
-				continue
-			}
-			if len(events) > 0 {
-				if e = a.store.put(events); e != nil {
-					a.health("storage", false, "数据库写入失败")
+				if len(events) == 0 {
 					continue
 				}
-				a.health("storage", true, "")
 			}
+			mark := collectionMark{At: now, Stream: kind, State: "frame", Records: len(events)}
+			if kind == "connections" {
+				a.mu.Lock()
+				open := a.states["logs"].Connected
+				a.mu.Unlock()
+				mark.LogsOpen = &open
+			}
+			if e = a.store.record(mark, events); e != nil {
+				a.health("storage", false, "数据库写入失败")
+				continue
+			}
+			a.health("storage", true, "")
 			a.mu.Lock()
 			a.lastFrame[kind] = now
 			if kind == "connections" {
@@ -133,6 +145,7 @@ func (a *App) collect(ctx context.Context, kind, path string) {
 		}
 		close(stop)
 		conn.Close()
+		a.mark(kind, "disconnected")
 		a.health(kind, false, "连接已断开，正在重连")
 	}
 }

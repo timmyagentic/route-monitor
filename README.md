@@ -4,6 +4,24 @@
 
 运行在 Mac 的局域网分流观察与纠偏工具。默认纯被动观测，只接收已有连接快照和警告日志。升级保留文件与历史，旧版 auto / observe 不会自动恢复纠偏。小组件只读本机快照和历史，出口取自最近连接，不发 Ping，不读取网关延迟。
 
+## 给 Agent 查询历史
+
+采集仍只订阅已有的连接快照与警告日志。Agent 通过[项目 Skill](.agents/skills/route-monitor/SKILL.md)读取本机 SQLite，把记录和缺口作为分析依据。候选版支持以下调用。已发布的 v0.2.0 不带查询入口，不能用旧程序代替。
+
+```sh
+# 在含有查询入口的版本中，先确认 capabilities
+bin="$HOME/Applications/Route Monitor.app/Contents/MacOS/route-monitor"
+"$bin" -query capabilities
+"$bin" -query health
+"$bin" -query coverage --since 2h
+"$bin" -query errors --since 2h --group-by device,domain,route,error
+"$bin" -query connections --since 2h --window overlap --hop 'example relay'
+```
+
+`-query` 必须放在第一位。该入口只读已有库，无需服务配置、登录、控制器或网络。查询一次只输出一个 JSON 对象，无额外探测、诊断结论或规则写入。保留原有手动操作入口和独立纠偏开关。开发环境用 `go build -o build/route-monitor .` 后设置 `ROUTE_MONITOR_BIN="$PWD/build/route-monitor"`，并用 `--database` 明确指定隔离库。发行包中的 `skills/route-monitor` 供自行选择使用，不会自动安装。
+
+服务在原库增加事件上下文和采集记录表，保留原设置和历史。约七天的滚动保留期不变。旧行的缺失信息不补猜。连接首末观测与真实开始时间分开，完整链保持内核返回顺序，部分敏感标签做替换。错误原因只保留白名单短语，不落整行日志。查询包含设备、域名、地址及节点等私有信息，请勿直接公开。覆盖记录能定位断流、未解析帧和已恢复的写入失败，无法补回未采集的历史。详见[查询契约与边界](.agents/skills/route-monitor/references/queries.md)。
+
 ## 一句话安装
 
 > 请按 https://raw.githubusercontent.com/timmyagentic/route-monitor/main/INSTALL.md 在这台 Mac 安装最新正式版 Route Monitor，完成基础观察和后台服务验收；新安装保持持续纠偏关闭，保留已有配置、服务身份和历史，路由器规则不变，必要密钥与系统权限由我完成。

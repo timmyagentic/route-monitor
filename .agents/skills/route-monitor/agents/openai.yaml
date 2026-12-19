@@ -1,0 +1,4 @@
+interface:
+  display_name: "Route Monitor"
+  short_description: "Query passive home network history and evidence"
+  default_prompt: "Use $route-monitor to investigate a network issue from local evidence and report any coverage gaps."
