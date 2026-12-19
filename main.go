@@ -29,7 +29,7 @@ import (
 
 //go:embed web/*
 var assets embed.FS
-var version = "0.1.1"
+var version = "0.2.0"
 
 type Config struct {
 	Router       string           `json:"router"`
