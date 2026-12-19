@@ -547,6 +547,9 @@ func (a *App) sendState(w http.ResponseWriter, view string) {
 	reply(w, result)
 }
 func main() {
+	if len(os.Args) > 1 && (os.Args[1] == "-query" || os.Args[1] == "--query") {
+		os.Exit(runQuery(os.Args[2:], os.Stdout))
+	}
 	home, e := os.UserHomeDir()
 	if e != nil {
 		log.Fatal(e)
@@ -560,6 +563,9 @@ func main() {
 	quality := flag.String("quality", "", "从指定 JSON 读取线路并隔离采样一次")
 	report := flag.Duration("quality-report", 0, "只读汇总已记录的线路，例如 24h")
 	flag.Parse()
+	if flag.NArg() != 0 {
+		log.Fatal("unexpected arguments; use -query <operation>")
+	}
 	if *quality != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 		defer cancel()
@@ -660,8 +666,10 @@ func main() {
 		}
 		go a.correctionLoop(ctx)
 	}
-	go a.collect(ctx, "connections", "/connections?interval=5000")
-	go a.collect(ctx, "logs", "/logs?level=warning")
+	a.mark("service", "started")
+	var collectors sync.WaitGroup
+	collectors.Go(func() { a.collect(ctx, "connections", "/connections?interval=5000") })
+	collectors.Go(func() { a.collect(ctx, "logs", "/logs?level=warning") })
 	srv := &http.Server{Handler: a.handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
 	go func() {
 		<-ctx.Done()
@@ -675,5 +683,8 @@ func main() {
 	if e = srv.Serve(listener); e != nil && !errors.Is(e, http.ErrServerClosed) {
 		log.Fatal(e)
 	}
+	cancel()
+	collectors.Wait()
+	a.mark("service", "stopped")
 	log.Print("service stopped")
 }

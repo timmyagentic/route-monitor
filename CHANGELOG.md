@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Retain passive connection context, ordered chains, sanitized error fragments and collection gaps. Add a read-only JSON query CLI and project Skill for evidence retrieval, including legacy history. Manual tests and correction opt-in stay separate.
+
 ## [0.2.0] - 2026-12-19
 
 - Default to passive streams. Require an explicit click per test round and opt-in for automatic rule changes. Remove gateway pings and latency from both widget sizes.

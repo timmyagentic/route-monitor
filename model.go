@@ -7,21 +7,28 @@ import (
 	"fmt"
 	_ "modernc.org/sqlite"
 	"net"
+	"net/url"
+	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
 type Event struct {
-	Chain                                        []string `json:"-"`
-	ID, Domain, Source, Route, Rule, Kind, Error string
-	Time                                         int64
-	Network, Node                                string
-	Port                                         int
-	Download                                     int64
-	StartedAt                                    int64
+	SourcePort                                       int
+	DestinationIP, ReportedRoute, SniffHost, Inbound string
+	LogLevel                                         string
+	Reason                                           string `json:"-"`
+	Upload                                           *int64
+	HasDownload                                      bool
+	Chain                                            []string `json:"-"`
+	ID, Domain, Source, Route, Rule, Kind, Error     string
+	Time                                             int64
+	Network, Node                                    string
+	Port                                             int
+	Download                                         int64
+	StartedAt                                        int64
 }
 type Row struct {
 	HandledReason  string         `json:"handledReason"`
@@ -55,13 +62,20 @@ type Probe struct {
 	Delay      int    `json:"delay"`
 }
 type Store struct {
+	missed    collectionMark
+	run       string
 	db        *sql.DB
 	mu        sync.Mutex
 	lastPrune int64
 }
 
 func openStore(path string) (*Store, error) {
-	db, e := sql.Open("sqlite", path)
+	abs, e := filepath.Abs(path)
+	if e != nil {
+		return nil, e
+	}
+	u := url.URL{Scheme: "file", Path: abs}
+	db, e := sql.Open("sqlite", u.String())
 	if e != nil {
 		return nil, e
 	}
@@ -90,7 +104,11 @@ func openStore(path string) (*Store, error) {
 		db.Close()
 		return nil, e
 	}
-	s := &Store{db: db}
+	if _, e = db.Exec(evidenceSchema); e != nil {
+		db.Close()
+		return nil, e
+	}
+	s := &Store{db: db, run: randomID()}
 	if e = s.initCorrection(); e != nil {
 		db.Close()
 		return nil, e
@@ -106,13 +124,39 @@ func openStore(path string) (*Store, error) {
 	return s, nil
 }
 func (s *Store) put(events []Event) error {
+	return s.record(collectionMark{}, events)
+}
+
+func (s *Store) record(mark collectionMark, events []Event) (err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// If a transaction fails, keep one bounded outage marker until a commit succeeds.
+	defer func() {
+		if err != nil && mark.At != 0 {
+			if s.missed.Records == 0 {
+				s.missed = collectionMark{At: mark.At, Stream: "storage", State: "write_failed"}
+			}
+			s.missed.Records++
+		}
+	}()
 	tx, e := s.db.Begin()
 	if e != nil {
 		return e
 	}
 	defer tx.Rollback()
+	if s.missed.Records > 0 {
+		if err = s.writeMark(tx, s.missed); err != nil {
+			return err
+		}
+		if err = s.writeMark(tx, collectionMark{At: time.Now().Unix(), Stream: "storage", State: "recovered"}); err != nil {
+			return err
+		}
+	}
+	if mark.At != 0 {
+		if err = s.writeMark(tx, mark); err != nil {
+			return err
+		}
+	}
 	for _, v := range events {
 		result, err := tx.Exec(`INSERT INTO events VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`, v.ID, v.Domain, v.Source, v.Route, v.Rule, v.Kind, v.Error, v.Time)
 		if err != nil {
@@ -122,11 +166,17 @@ func (s *Store) put(events []Event) error {
 		if err != nil {
 			return err
 		}
-		if v.Network != "" && v.Port > 0 {
+		if v.Kind == "connection" || (v.Network != "" && v.Port > 0) {
 			if _, e = tx.Exec(`INSERT INTO event_transport(id,network,port,node,download,seen,started) VALUES(?,?,?,?,?,?,?)
- ON CONFLICT(id) DO UPDATE SET download=MAX(download,excluded.download),seen=MAX(seen,excluded.seen)`, v.ID, v.Network, v.Port, v.Node, v.Download, v.Time, v.StartedAt); e != nil {
+ ON CONFLICT(id) DO UPDATE SET download=MAX(download,excluded.download),seen=MAX(seen,excluded.seen),
+ started=CASE WHEN started=0 THEN excluded.started ELSE started END,
+ node=COALESCE(NULLIF(node,''),excluded.node),
+ network=COALESCE(NULLIF(network,''),excluded.network),port=COALESCE(NULLIF(port,0),excluded.port)`, v.ID, v.Network, v.Port, v.Node, v.Download, v.Time, v.StartedAt); e != nil {
 				return e
 			}
+		}
+		if err = s.saveContext(tx, v); err != nil {
+			return err
 		}
 		if inserted > 0 && v.Kind == "error" && v.Domain != "" {
 			if _, e = tx.Exec(`INSERT INTO domain_handling(domain,error_revision) VALUES(?,1)
@@ -149,7 +199,8 @@ func (s *Store) put(events []Event) error {
 		}
 	}
 	now := time.Now().Unix()
-	if now-s.lastPrune > 3600 {
+	prune := now-s.lastPrune > 3600 && (len(events) > 0 || mark.State == "frame")
+	if prune {
 		if _, e = tx.Exec(`DELETE FROM auto_recent_errors WHERE ts<?`, now-600); e != nil {
 			return e
 		}
@@ -165,9 +216,21 @@ func (s *Store) put(events []Event) error {
 		if _, e = tx.Exec(`DELETE FROM event_transport WHERE id NOT IN (SELECT id FROM events)`); e != nil {
 			return e
 		}
+		if _, e = tx.Exec(`DELETE FROM event_context WHERE id NOT IN (SELECT id FROM events)`); e != nil {
+			return e
+		}
+		if _, e = tx.Exec(`DELETE FROM collection_marks WHERE ts<?`, now-7*86400); e != nil {
+			return e
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	if prune {
 		s.lastPrune = now
 	}
-	return tx.Commit()
+	s.missed = collectionMark{}
+	return nil
 }
 func (s *Store) probes(domain string) ([]Probe, error) {
 	rows, e := s.db.Query(`SELECT p.ts,p.batch,p.domain,p.route,p.node,p.status,p.delay,COALESCE(b.samples,3),COALESCE(b.state,'') FROM probes p LEFT JOIN probe_batches b ON b.batch=p.batch WHERE p.domain=? AND p.ts>? ORDER BY p.ts DESC,p.rowid DESC LIMIT 90`, domain, time.Now().Unix()-86400)
@@ -432,21 +495,29 @@ func parseLog(data []byte, id string, now int64) (Event, bool) {
 	if route != "DIRECT" && route != "JP" && route != "HK" {
 		route = "OTHER"
 	}
-	destinationPort, _ := strconv.Atoi(targetPort)
-	return Event{ID: id, Domain: domainName(host), Source: source, Route: route, Rule: m[3], Kind: "error", Error: errorClass(m[6]), Time: now, Network: strings.ToLower(m[1]), Port: destinationPort}, true
+	destinationPort := observedPort(targetPort)
+	return Event{ID: id, Domain: domainName(host), Source: ip.String(), Route: route,
+		SourcePort: observedPort(port), DestinationIP: observedIP(host),
+		ReportedRoute: safeLabel(strings.TrimSpace(m[2])), LogLevel: l.Type,
+		Rule: safeLabel(m[3]), Reason: reasonFragments(m[6]), Kind: "error", Error: errorClass(m[6]),
+		Time: now, Network: strings.ToLower(m[1]), Port: destinationPort}, true
 }
 func snapshot(data []byte, now int64) ([]Event, error) {
 	var snap struct {
 		Connections []struct {
 			ID       string `json:"id"`
 			Metadata struct {
-				Host            string `json:"host"`
-				SourceIP        string `json:"sourceIP"`
-				SniffHost       string `json:"sniffHost"`
-				Network         string `json:"network"`
-				DestinationPort string `json:"destinationPort"`
+				Host            string          `json:"host"`
+				SourcePort      json.RawMessage `json:"sourcePort"`
+				DestinationIP   string          `json:"destinationIP"`
+				Inbound         string          `json:"inboundName"`
+				SourceIP        string          `json:"sourceIP"`
+				SniffHost       string          `json:"sniffHost"`
+				Network         string          `json:"network"`
+				DestinationPort json.RawMessage `json:"destinationPort"`
 			} `json:"metadata"`
-			Download    int64     `json:"download"`
+			Download    *int64    `json:"download"`
+			Upload      *int64    `json:"upload"`
 			Start       time.Time `json:"start"`
 			Chains      []string  `json:"chains"`
 			Rule        string    `json:"rule"`
@@ -456,9 +527,14 @@ func snapshot(data []byte, now int64) ([]Event, error) {
 	if e := json.Unmarshal(data, &snap); e != nil {
 		return nil, e
 	}
+	if snap.Connections == nil {
+		return nil, errors.New("missing connections")
+	}
 	out := []Event{}
+	var partial error
 	for _, c := range snap.Connections {
-		if c.ID == "" {
+		if c.ID == "" || safeLabel(c.ID) != c.ID {
+			partial = errors.New("invalid connection id")
 			continue
 		}
 		route := "OTHER"
@@ -471,7 +547,23 @@ func snapshot(data []byte, now int64) ([]Event, error) {
 		if host == "" {
 			host = c.Metadata.SniffHost
 		}
-		port, _ := strconv.Atoi(c.Metadata.DestinationPort)
+		port := observedPort(strings.Trim(string(c.Metadata.DestinationPort), `"`))
+		for i, hop := range c.Chains {
+			c.Chains[i] = safeLabel(hop)
+		}
+		var download int64
+		if c.Download != nil && *c.Download >= 0 {
+			download = *c.Download
+		} else {
+			c.Download = nil
+		}
+		if c.Upload != nil && *c.Upload < 0 {
+			c.Upload = nil
+		}
+		dst := observedIP(c.Metadata.DestinationIP)
+		if dst == "" {
+			dst = observedIP(c.Metadata.Host)
+		}
 		node := ""
 		if len(c.Chains) > 0 {
 			node = c.Chains[0]
@@ -480,7 +572,14 @@ func snapshot(data []byte, now int64) ([]Event, error) {
 		if !c.Start.IsZero() {
 			started = c.Start.Unix()
 		}
-		out = append(out, Event{ID: "conn:" + c.ID, Domain: domainName(host), Source: c.Metadata.SourceIP, Route: route, Rule: fmt.Sprintf("%s/%s", c.Rule, c.RulePayload), Kind: "connection", Time: now, Network: strings.ToLower(c.Metadata.Network), Port: port, Node: node, Chain: c.Chains, Download: c.Download, StartedAt: started})
+		out = append(out, Event{
+			ID: "conn:" + c.ID, Domain: domainName(host), Source: observedIP(c.Metadata.SourceIP),
+			SourcePort: observedPort(strings.Trim(string(c.Metadata.SourcePort), `"`)), DestinationIP: dst,
+			SniffHost: domainName(c.Metadata.SniffHost), Inbound: safeLabel(c.Metadata.Inbound),
+			Route: route, Rule: safeLabel(fmt.Sprintf("%s/%s", c.Rule, c.RulePayload)),
+			Kind: "connection", Time: now, Network: safeLabel(strings.ToLower(c.Metadata.Network)), Port: port,
+			Node: node, Chain: c.Chains, Upload: c.Upload, Download: download, HasDownload: c.Download != nil, StartedAt: started,
+		})
 	}
-	return out, nil
+	return out, partial
 }

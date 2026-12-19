@@ -23,6 +23,12 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o bui
 (cd build/RouteMonitor/router && shasum -a 256 route-bridge-linux-*) > build/RouteMonitor/router/SHA256SUMS
 cp install.command 'build/RouteMonitor/安装.command'
 cp README.md 'build/RouteMonitor/使用说明.md'
+# Include the reviewed project Skill without installing it in the user's home.
+for part in SKILL.md agents/openai.yaml references/queries.md scripts/monitor.sh; do
+  dest="build/RouteMonitor/skills/route-monitor/$part"
+  mkdir -p "$(dirname "$dest")"
+  cp -p ".agents/skills/route-monitor/$part" "$dest"
+done
 {
   echo 'Third-party licenses (Go modules and Go runtime)'
   while IFS='|' read -r module directory; do
