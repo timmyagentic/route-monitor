@@ -6,7 +6,7 @@
 
 ## 给 Agent 查询历史
 
-采集仍只订阅已有的连接快照与警告日志。Agent 通过[项目 Skill](.agents/skills/route-monitor/SKILL.md)读取本机 SQLite，把记录和缺口作为分析依据。候选版支持以下调用。已发布的 v0.2.0 不带查询入口，不能用旧程序代替。
+采集仍只订阅已有的连接快照与警告日志。Agent 通过[项目 Skill](.agents/skills/route-monitor/SKILL.md)读取本机 SQLite，把记录和缺口作为分析依据。从 v0.3.0 起支持以下调用，旧版历史可以直接查询。
 
 ```sh
 # 在含有查询入口的版本中，先确认 capabilities
