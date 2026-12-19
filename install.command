@@ -45,6 +45,10 @@ if [ "$READY" != 1 ]; then
   echo "后台尚未恢复采集。请检查系统设置中的 Route Monitor 本地网络权限，以及 $TARGET/logs/service.log。" >&2
   exit 1
 fi
+WIDGET="$APP/Contents/PlugIns/RouteMonitorWidget.appex"
+if [ -d "$WIDGET" ]; then
+  /usr/bin/pluginkit -a "$WIDGET"
+fi
 if [ "${ROUTE_MONITOR_NONINTERACTIVE:-0}" != 1 ]; then
   open 'http://localhost:9780/'
 fi

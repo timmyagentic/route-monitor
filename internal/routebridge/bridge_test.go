@@ -199,3 +199,59 @@ func TestCompoundHumanRulesRemainProtected(t *testing.T) {
 		t.Fatal("unrelated exact-domain AND blocked")
 	}
 }
+
+func TestInboundRuleParity(t *testing.T) {
+	rules := []string{"IN-NAME,example-in,JP", "AND,((SRC-IP-CIDR,100.64.0.0/10),(IN-TYPE,TUN)),JP", "AND,((IN-NAME,example-in),(DST-PORT,1053)),DIRECT"}
+	actual := []coreRule{{Type: "InName", Payload: "example-in", Proxy: "JP"}, {Type: "AND", Payload: "((SrcIPCIDR,100.64.0.0/10) && (InType,TUN))", Proxy: "JP"}, {Type: "AND", Payload: "((InName,example-in) && (DstPort,1053))", Proxy: "DIRECT"}}
+	if !fileMatchesCore(rules, actual) {
+		t.Fatal("inbound rules rejected")
+	}
+	actual[1].Payload = "((SrcIPCIDR,100.64.0.0/10) && (InType,HTTP))"
+	if fileMatchesCore(rules, actual) {
+		t.Fatal("changed inbound type accepted")
+	}
+}
+
+func TestPolicyDNSPinsOnlyValidatedAnswers(t *testing.T) {
+	var body string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/dns/query" || r.URL.Query().Get("name") != "www.example.com" || r.URL.Query().Get("type") != "A" {
+			t.Error("wrong question")
+		}
+		io.WriteString(w, body)
+	}))
+	defer srv.Close()
+	cfg := map[string]any{"external-controller": strings.TrimPrefix(srv.URL, "http://"), "secret": "fixture", "dns": map[string]any{"nameserver-policy": map[string]any{"rule-set:public": "https://resolver.example/dns-query#JP", "+.private.example": "127.0.0.1"}}}
+	if !protectedDNS(cfg, "www.example.com", false) || protectedDNS(cfg, "www.example.com", true) || !protectedDNS(cfg, "a.private.example", true) {
+		t.Fatal("policy changed")
+	}
+	good := `{"Status":0,"TC":false,"Question":[{"Name":"www.example.com.","Qclass":1,"Qtype":1}],"Answer":[{"type":1,"data":"1.1.1.1"}]}`
+	for _, v := range []string{good, strings.Replace(good, "false", "true", 1), strings.Replace(good, "www.", "other.", 1), strings.Replace(good, "1.1.1.1", "198.18.0.1", 1), strings.Replace(good, `"Answer":[`, `"Answer":[{"type":1,"data":"127.0.0.1"},`, 1)} {
+		body = v
+		ip, err := routerAddress(context.Background(), cfg, "www.example.com")
+		if (err == nil) != (v == good) || err == nil && ip.String() != "1.1.1.1" {
+			t.Fatalf("validation %v %v", ip, err)
+		}
+	}
+	if nodeDNS(cfg) == nil {
+		t.Fatal("missing server resolver accepted")
+	}
+	cfg["dns"].(map[string]any)["proxy-server-nameserver"] = []any{"https://resolver.example/dns-query#DIRECT"}
+	if nodeDNS(cfg) != nil || cfg["dns"].(map[string]any)["nameserver-policy"] != nil {
+		t.Fatal("copied policies into child")
+	}
+}
+
+func TestPinnedTarget(t *testing.T) {
+	rules := []string{"DOMAIN-SUFFIX,example.org,Fixed", "DOMAIN,one.example,JP", "DOMAIN-KEYWORD,keyword,Fixed", "DOMAIN-SUFFIX,other.org,Proxies"}
+	for _, domain := range []string{"api.example.org", "example.org", "one.example", "keyword.org"} {
+		if !pinnedTarget(rules, domain) {
+			t.Fatal(domain)
+		}
+	}
+	for _, domain := range []string{"other.org", "otherexample.org", "sub.one.example"} {
+		if pinnedTarget(rules, domain) {
+			t.Fatal(domain)
+		}
+	}
+}

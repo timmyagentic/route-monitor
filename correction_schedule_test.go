@@ -74,7 +74,7 @@ func TestCorrectionOtherDomainRunsDuringConfirmationWait(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := e.Step(context.Background()); err != nil {
+	if _, err := operatorStep(e); err != nil {
 		t.Fatal(err)
 	}
 	c, err := e.store.correction("second.example.com")
@@ -131,7 +131,7 @@ func TestVerificationAttemptsSurviveCrashAndEndWithoutRepeatingPublish(t *testin
 				t.Fatal("expected simulated exit")
 			}
 		}()
-		e.Step(context.Background())
+		operatorStep(e)
 	}()
 	reopenCorrectionStore(t, e)
 	c, err := e.store.correction("api.example.com")
@@ -199,6 +199,13 @@ func TestLegacyMidnightVerificationResumesOnlyOwnedWork(t *testing.T) {
 		t.Fatal("unrelated queue changed", other, err)
 	}
 	*clock = time.Unix(saved.Next+1, 0)
+	c = correctionStep(t, e)
+	if c.State != "verifying" || e.store.nextCorrection() != 0 {
+		t.Fatal("paused verification scheduled", c.State)
+	}
+	if err := e.store.setCorrectionPaused(false); err != nil {
+		t.Fatal(err)
+	}
 	c = correctionStep(t, e)
 	if c.State != "watching" || c.VerificationAttempts != 2 || r.publishes != 1 || b.applyCalls != 1 {
 		t.Fatal(c.State, c.Reason, c.VerificationAttempts, r.publishes, b.applyCalls)

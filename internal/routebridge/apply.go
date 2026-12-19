@@ -406,7 +406,7 @@ func (b Bridge) Apply(ctx context.Context, req Request) (Response, error) {
 	if e = ruleDelta(oldRules, req.Rules, req.Domain); e != nil {
 		return Response{}, e
 	}
-	if req.Action != "REMOVE" && protectedByLocal(snap.LocalRules, req.Domain) {
+	if req.Action != "REMOVE" && (protectedByLocal(snap.LocalRules, req.Domain) || pinnedTarget(snap.RawRules, req.Domain)) {
 		return Response{}, errors.New("local_rule_protected")
 	}
 	if req.DesiredRulesHash == snap.RawRulesHash {
@@ -419,6 +419,9 @@ func (b Bridge) Apply(ctx context.Context, req Request) (Response, error) {
 			return Response{}, errors.New("receipt_failed")
 		}
 		return out, nil
+	}
+	if !exactChange(oldRules, req.Rules, req.Domain, req.Action, "Proxies") {
+		return Response{}, errors.New("rules_outside_domain")
 	}
 	stage, e := os.MkdirTemp(b.Root, ".route-monitor-apply-")
 	if e != nil {
@@ -434,7 +437,7 @@ func (b Bridge) Apply(ctx context.Context, req Request) (Response, error) {
 	if e != nil {
 		return Response{}, e
 	}
-	if Hash(nonRules(generated)) != Hash(nonRules(runtime)) {
+	if !sameSettings(runtime, generated, req.Domain, req.Action) {
 		return Response{}, errors.New("non_rules_changed")
 	}
 	var oldDevice, newDevice any
@@ -444,6 +447,9 @@ func (b Bridge) Apply(ctx context.Context, req Request) (Response, error) {
 	generatedRules, e := stringRules(generated["rules"])
 	if e != nil {
 		return Response{}, e
+	}
+	if !exactChange(snap.RuntimeRules, generatedRules, req.Domain, req.Action, "Router-Device-Egress") {
+		return Response{}, errors.New("unexpected_generated_rule")
 	}
 	beforeRules, configHash, e := getCoreState(ctx, runtime)
 	if e != nil {
@@ -514,7 +520,7 @@ func (b Bridge) Apply(ctx context.Context, req Request) (Response, error) {
 		}
 	}
 	final, e := b.Inspect(ctx)
-	if e != nil || final.RawRulesHash != req.DesiredRulesHash || final.RawNonRulesHash != snap.RawNonRulesHash || !reflect.DeepEqual(final.Nodes, snap.Nodes) || !reflect.DeepEqual(final.InputsHash, snap.InputsHash) {
+	if e != nil || final.RawRulesHash != req.DesiredRulesHash || final.RawNonRulesHash != snap.RawNonRulesHash || final.SelectorHash != snap.SelectorHash || !reflect.DeepEqual(final.Nodes, snap.Nodes) || !reflect.DeepEqual(final.InputsHash, snap.InputsHash) {
 		return rollback("verification_failed_rolled_back")
 	}
 	out := Response{OK: true, Applied: true, ID: req.ID, Snapshot: final, RuntimeHash: Hash(actual), ConfigHash: configHash}

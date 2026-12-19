@@ -247,7 +247,7 @@ func TestProbeLogsPreserveRealClients(t *testing.T) {
 	}
 	claim(t, a.store, time.Now(), "example.com")
 }
-func TestAutoPreflightAndExecution(t *testing.T) {
+func TestManualPreflightAndExecution(t *testing.T) {
 	for _, mode := range []string{"nxdomain", "private", "complete", "all-failed", "cancel"} {
 		t.Run(mode, func(t *testing.T) {
 			a := newTestApp(t)
@@ -293,32 +293,33 @@ func TestAutoPreflightAndExecution(t *testing.T) {
 				cancel()
 			}
 			a.probing = true
-			a.executeAuto(ctx, "example.com")
-			p, e := a.store.autoProbe("example.com")
-			if e != nil {
-				t.Fatal(e)
+			err := a.safeTarget(ctx, "example.com")
+			if err == nil {
+				nodes, e := a.nodes(ctx)
+				if e != nil {
+					t.Fatal(e)
+				}
+				if err = a.runProbe(ctx, "example.com", nodes, "manual"); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				a.releaseProbe()
 			}
-			want := "completed"
 			count := 6
-			if mode == "nxdomain" || mode == "private" {
-				want = "skipped"
-				count = 0
-			}
-			if mode == "cancel" {
-				want = "interrupted"
+			if mode == "private" || mode == "nxdomain" || mode == "cancel" {
 				count = 0
 			}
 			mu.Lock()
 			got := heads
 			mu.Unlock()
-			if p.State != want || got != count || a.probing {
-				t.Fatal(p, got, a.probing)
+			if got != count || a.probing {
+				t.Fatal(err, got, a.probing)
 			}
 			putAutoErrors(t, a.store, "example.com", now.Add(4*time.Minute).Unix(), 2)
 			claim(t, a.store, now.Add(4*time.Minute), "")
 			if mode == "complete" { // A later manual round remains independent of the once-only ledger.
 				before, _ := a.store.autoStatus(now)
-				a.runProbe(context.Background(), "example.com", map[string]string{"DIRECT": "DIRECT", "JP": "jp", "HK": "hk"})
+				a.runProbe(context.Background(), "example.com", map[string]string{"DIRECT": "DIRECT", "JP": "jp", "HK": "hk"}, "manual")
 				after, _ := a.store.autoStatus(now)
 				ps, _ := a.store.probes("example.com")
 				if before != after || len(ps) != 12 {
@@ -372,38 +373,4 @@ func TestCollectionKeepsErrorsDuringProbe(t *testing.T) {
 	cancel()
 	<-done
 	claim(t, a.store, time.Now(), "example.com")
-}
-func TestAutoLoopTriggeredByEventWake(t *testing.T) {
-	a := newTestApp(t)
-	a.autoWake = make(chan struct{}, 1)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"Status":3}`) }))
-	defer srv.Close()
-	a.router = newRouter(srv.URL, "test")
-	now := time.Now()
-	for _, k := range []string{"logs", "connections", "storage"} {
-		a.states[k] = Health{Connected: true}
-	}
-	a.lastFrame["connections"] = now.Unix()
-	putAutoErrors(t, a.store, "example.com", now.Unix(), 2)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan struct{})
-	go func() { defer close(done); a.autoLoop(ctx) }()
-	a.wakeAuto()
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		p, e := a.store.autoProbe("example.com")
-		if e != nil {
-			t.Fatal(e)
-		}
-		if p != nil && p.State == "skipped" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("wake did not trigger")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	cancel()
-	<-done
 }

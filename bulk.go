@@ -32,7 +32,7 @@ func (s *Store) initBulk() error {
 const completedProbeSQL = `EXISTS(SELECT 1 FROM probe_batches b WHERE b.domain=e.domain AND b.state='completed') OR EXISTS(SELECT 1 FROM probes p LEFT JOIN probe_batches b ON b.batch=p.batch WHERE p.domain=e.domain GROUP BY p.batch HAVING COUNT(*)=3*COALESCE(MAX(b.samples),3) AND SUM(p.route='DIRECT')=COALESCE(MAX(b.samples),3) AND SUM(p.route='JP')=COALESCE(MAX(b.samples),3) AND SUM(p.route='HK')=COALESCE(MAX(b.samples),3) AND (MAX(b.state) IS NULL OR MAX(b.state)='completed'))`
 
 func (s *Store) recoverBulk() error {
-	_, e := s.db.Exec(`UPDATE probe_batches SET state='interrupted' WHERE state='running';UPDATE bulk_items SET state='pending' WHERE state='running'`)
+	_, e := s.db.Exec(`UPDATE probe_log SET stage='interrupted' WHERE stage='running';UPDATE probe_batches SET state='interrupted' WHERE state='running';UPDATE bulk_items SET state='interrupted',reason='服务重启，需手动重新发起' WHERE state IN ('pending','running');UPDATE bulk_jobs SET state='interrupted',finished=strftime('%s','now') WHERE state='running'`)
 	return e
 }
 func (s *Store) createBulk() (string, error) {
@@ -79,13 +79,6 @@ func (s *Store) bulkResults() any {
 	}
 	return map[string]any{"status": status, "items": items}
 }
-func (a *App) resumeBulk(ctx context.Context) {
-	var id string
-	if a.store.db.QueryRow(`SELECT id FROM bulk_jobs WHERE state='running'`).Scan(&id) == nil {
-		a.bulkRunning = true
-		go a.runBulk(ctx, id)
-	}
-}
 func (a *App) bulkEligible(domain string) (bool, error) {
 	var ok bool
 	e := a.store.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM events e LEFT JOIN domain_handling h ON h.domain=e.domain WHERE e.domain=? AND e.ts>? AND e.kind='error' AND (h.handled_revision IS NULL OR h.handled_revision<>h.error_revision) AND NOT (`+completedProbeSQL+`))`, domain, time.Now().Unix()-86400).Scan(&ok)
@@ -108,12 +101,13 @@ func (a *App) runBulk(ctx context.Context, id string) {
 		healthy := a.states["connections"].Connected && a.states["logs"].Connected && a.states["storage"].Connected && time.Now().Unix()-a.lastFrame["connections"] <= 15
 		a.mu.Unlock()
 		if !healthy {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(time.Second):
-				continue
+			if _, err := a.store.db.Exec("UPDATE bulk_items SET state='interrupted',reason='采集不可用，请手动重试' WHERE job=? AND state='pending'", id); err != nil {
+				a.health("storage", false, "批量状态保存失败")
 			}
+			if _, err := a.store.db.Exec("UPDATE bulk_jobs SET state='interrupted',finished=? WHERE id=?", time.Now().Unix(), id); err != nil {
+				a.health("storage", false, "批量状态保存失败")
+			}
+			return
 		}
 		ok, e := a.bulkEligible(domain)
 		state, reason := "completed", "每路两次复测已完成"
@@ -145,7 +139,7 @@ func (a *App) runBulk(ctx context.Context, id string) {
 				state = "skipped"
 				reason = e.Error()
 				a.releaseProbe()
-			} else if e = a.runProbe(ctx, domain, nodes); e != nil {
+			} else if e = a.runProbe(ctx, domain, nodes, "bulk"); e != nil {
 				state = "failed"
 				reason = e.Error()
 			}

@@ -49,11 +49,19 @@ func (e *correctionEngine) discover() error {
 		if err == nil {
 			// Owned changes are rechecked below; another device cannot launch a
 			// competing rule transaction for this same domain.
-			if (c.Receipt != nil && c.State != "rolled_back") || c.Next > 0 || c.RetryAfter > now.Unix() || f.Last <= c.LastError || c.State == "attention" {
+			// Permit a new fault to retry an old preflight failure, never a sent operation.
+			preflight := c.Reason == "runtime_file_mismatch" && c.Request == nil && c.Receipt == nil && c.SentAt == 0 && f.Last > c.Updated+600
+			if (c.Receipt != nil && c.State != "rolled_back") || c.Next > 0 || c.RetryAfter > now.Unix() || f.Last <= c.LastError || (c.State == "attention" && !preflight) {
 				continue
 			}
 		}
 		c = Correction{ID: randomID(), Fault: f, Created: now.Unix(), LastError: f.Last}
+		if e.config.protected(f.Domain) {
+			if err = e.closeCase(&c, "blocked", "fixed_exit", 3600); err != nil {
+				return err
+			}
+			continue
+		}
 		if reason := eligibleFault(f); reason != "" {
 			if err = e.closeCase(&c, "blocked", reason, 6*3600); err != nil {
 				return err
@@ -123,36 +131,59 @@ func (e *correctionEngine) discoveryBudget() (bool, int64, error) {
 	}
 	return true, 0, nil
 }
-func (e *correctionEngine) runProbe(ctx context.Context, c *Correction) (*Evidence, error) {
+func (e *correctionEngine) runProbe(ctx context.Context, c *Correction) (ev *Evidence, err error) {
 	id := randomID()
 	started := e.now().Unix()
-	// Discovery uses the daily ledger. Owned-rule verification is counted
-	// durably on the correction before any network work starts.
+	origin := "discovery"
+	if c.Receipt != nil {
+		origin = "verification"
+	} else if len(c.Evidence) > 0 {
+		origin = "confirmation"
+	} else if c.Failures > 0 {
+		origin = "retry"
+	}
+	if err = e.store.startTrace(id, c.Fault.Domain, origin, started); err != nil {
+		return nil, err
+	}
+	phase := "inspect"
+	count, responses := 0, 0
 	discovery := c.Receipt == nil
+	defer func() {
+		status, reason := "completed", ""
+		if err != nil {
+			status = "failed"
+			reason = errorCode(err, "bridge_unavailable")
+		} else {
+			phase = "completed"
+		}
+		if logErr := e.store.endTrace(id, phase, reason, count, responses); logErr != nil {
+			err = logErr
+		}
+		if discovery {
+			if _, dbErr := e.store.db.Exec(`UPDATE correction_probes SET finished=?,status=? WHERE id=?`, e.now().Unix(), status, id); dbErr != nil {
+				err = dbErr
+			}
+		}
+	}()
 	if discovery {
-		if _, err := e.store.db.Exec(`INSERT INTO correction_probes VALUES(?,?,?,0,'running')`, id, c.Fault.Domain, started); err != nil {
+		if _, err = e.store.db.Exec(`INSERT INTO correction_probes VALUES(?,?,?,0,'running')`, id, c.Fault.Domain, started); err != nil {
 			return nil, err
 		}
 	}
 	snapshot, err := e.bridge.Call(ctx, routebridge.Request{Operation: "inspect"})
 	if err != nil || snapshot.Snapshot == nil {
-		if discovery {
-			e.store.db.Exec(`UPDATE correction_probes SET finished=?,status='failed' WHERE id=?`, e.now().Unix(), id)
-		}
 		return nil, correctionError{errorCode(err, "bridge_unavailable")}
 	}
-	result, err := e.bridge.Call(ctx, routebridge.Request{Operation: "probe", ID: id, Domain: c.Fault.Domain, Port: 443, Controls: e.config.Controls, ExpectedSnapshot: snapshot.Snapshot.ID})
-	status := "completed"
-	if err != nil {
-		status = "failed"
-	}
-	if discovery {
-		if _, dbErr := e.store.db.Exec(`UPDATE correction_probes SET finished=?,status=? WHERE id=?`, e.now().Unix(), status, id); dbErr != nil {
-			return nil, dbErr
-		}
-	}
+	phase = "probe"
+	result, err := e.bridge.Call(ctx, routebridge.Request{Operation: "probe", RouterDNS: e.config.RouterDNS, ID: id, Domain: c.Fault.Domain, Port: 443, Controls: e.config.Controls, ExpectedSnapshot: snapshot.Snapshot.ID})
 	if err != nil {
 		return nil, err
+	}
+	count = len(result.Samples)
+	for _, sample := range result.Samples {
+		if sample.Status == "response" {
+			responses++
+		}
 	}
 	if result.Snapshot == nil || result.Snapshot.ID != snapshot.Snapshot.ID {
 		return nil, correctionError{"snapshot_changed"}
@@ -346,6 +377,13 @@ func (e *correctionEngine) publishChange(ctx context.Context, c *Correction) err
 			return e.save(c, "attention", "stale_evidence", 0)
 		}
 		if c.SentAt == 0 {
+			live, checkErr := e.bridge.Call(ctx, routebridge.Request{Operation: "inspect"})
+			if checkErr != nil || live.Snapshot == nil {
+				return e.deferError(c, errorCode(checkErr, "bridge_unavailable"))
+			}
+			if live.Snapshot.ID != c.ApplyRequest.ExpectedSnapshot {
+				return e.save(c, "attention", "snapshot_changed", 0)
+			}
 			if e.store.correctionPaused() && !c.Rollback {
 				return nil
 			}
@@ -537,7 +575,7 @@ func (e *correctionEngine) retryVerification(c *Correction, reason string) error
 func (e *correctionEngine) Step(ctx context.Context) (bool, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.config.Mode == "off" || e.config.Mode == "" {
+	if !e.config.Enabled || e.config.Mode == "off" || e.config.Mode == "" {
 		return false, nil
 	}
 	paused := e.store.correctionPaused()
@@ -549,7 +587,7 @@ func (e *correctionEngine) Step(ctx context.Context) (bool, error) {
 			return false, err
 		}
 	}
-	c, err := e.store.correctionDue(e.now().Unix())
+	c, err := e.store.correctionDue(e.now().Unix(), backgroundFilter)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -559,17 +597,20 @@ func (e *correctionEngine) Step(ctx context.Context) (bool, error) {
 	if paused && c.Receipt == nil && c.SentAt == 0 {
 		return false, nil
 	}
+	if e.config.protected(c.Fault.Domain) {
+		// A send already in flight may have committed. Leave its receipt for review.
+		if c.SentAt != 0 || c.Receipt != nil {
+			return true, e.save(&c, "attention", "fixed_exit", 0)
+		}
+		return true, e.closeCase(&c, "blocked", "fixed_exit", 3600)
+	}
 	switch c.State {
-	case "queued", "confirming":
-		return true, e.testCase(ctx, &c)
 	case "probing":
 		return true, e.save(&c, "queued", "interrupted", e.now().Unix())
 	case "publishing":
 		return true, e.publishChange(ctx, &c)
 	case "applying":
 		return true, e.applyChange(ctx, &c)
-	case "verifying":
-		return true, e.verifyChange(ctx, &c)
 	case "rollback":
 		return true, e.prepareChange(ctx, &c)
 	case "planning":
@@ -587,6 +628,9 @@ func (e *correctionEngine) Retry(domain, id string) error {
 	c, err := e.store.correction(domain)
 	if err != nil {
 		return err
+	}
+	if e.config.protected(domain) {
+		return correctionError{"fixed_exit"}
 	}
 	if c.ID != id {
 		return correctionError{"case_changed"}
@@ -629,4 +673,27 @@ func (e *correctionEngine) Retry(domain, id string) error {
 		}
 	}
 	return e.save(&c, "queued", "awaiting_evidence", e.now().Unix())
+}
+
+// Each invocation covers exactly one round; no grant survives this call.
+func (e *correctionEngine) manualRound(ctx context.Context, domain, id, state string, next int64) error {
+	if !e.mu.TryLock() {
+		return correctionError{"correction_busy"}
+	}
+	defer e.mu.Unlock()
+	if e.config.effective().Mode == "off" || e.store.correctionPaused() || e.config.protected(domain) {
+		return correctionError{"probe_disabled"}
+	}
+	c, err := e.store.correction(domain)
+	if err != nil || c.ID != id || c.State != state || c.Next != next || c.Next <= 0 || c.Next > e.now().Unix() {
+		return correctionError{"case_changed"}
+	}
+	switch c.State {
+	case "queued", "confirming":
+		return e.testCase(ctx, &c)
+	case "verifying":
+		return e.verifyChange(ctx, &c)
+	default:
+		return correctionError{"case_changed"}
+	}
 }

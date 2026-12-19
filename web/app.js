@@ -4,7 +4,7 @@ let state=null,stream=null,selected=null,loading=false,again=false;
 const handlingPending=new Set();
 let handlingRow=null,selectedCorrection=null;
 const proxyLabel=r=>r.handled?'复测：代理可达':r.recommendProxy?'建议走代理':'代理可达 · 已走代理';
-const autoText=p=>p?({running:"自动复测中",completed:"已自动复测",skipped:"自动复测已跳过",failed:"自动复测失败",interrupted:"自动复测已中断"}[p.state]||p.state)+" · "+fmt(p.started):"尚未自动复测";
+const autoText=p=>p?({running:"自动复测中",completed:"已自动复测",skipped:"自动复测已跳过",failed:"自动复测失败",interrupted:"自动复测已中断"}[p.state]||p.state)+" · "+fmt(p.started):"仅手动复测";
 const fmt=t=>new Date(t*1000).toLocaleString('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
 const node=(tag,text,cls)=>{const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;return e;};
 async function api(path,body){const res=await fetch(path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const data=await res.json();if(!res.ok){if(res.status===401&&path!='/api/login')showLogin();throw new Error(data.error||'请求失败');}return data;}
@@ -15,8 +15,7 @@ function render(){renderCorrection();$('onlyIssues').disabled=$('handlingView').
  const healthy=state.states.connections?.connected&&state.states.logs?.connected&&state.states.storage?.connected!==false;const age=state.lastFrame.connections?state.now-state.lastFrame.connections:null;
  $('live').textContent=healthy&&age!==null&&age<30?'●  正在观测':'●  采集连接待检查';$('live').classList.toggle('bad',!healthy||age===null||age>=30);
  $('healthDetail').textContent='连接快照：'+(state.lastFrame.connections?fmt(state.lastFrame.connections):'尚未收到')+' · 未归类警告 '+state.unparsed+' 条'+Object.entries(state.states).filter(([,v])=>v.message).map(([k,v])=>' · '+k+': '+v.message).join('');
- $('autoStatus').hidden=state.correction?.mode!=='off';$('autoStatus').textContent='旧版自动复测：10 分钟内 2 次新错误 · 每域名仅一次 · 今日 '+state.auto.used+'/'+state.auto.limit+' 轮（北京时间） · 间隔至少 3 分钟';
- $('progress').textContent=state.bulk?.state==='running'?'批量复测 '+state.bulk.done+'/'+state.bulk.total+' · '+(state.bulk.current||'准备中')+' · 每路 2 次':state.bulk?.state==='completed'?'批量复测完成：'+state.bulk.completed+' 个已测，'+state.bulk.skipped+' 个跳过，'+state.bulk.failed+' 个执行失败。':state.probing?(state.correction?.mode==='off'?'正在参考复测 '+state.probeDomain+'，每路 2 次。':'正在处理纠偏任务，进度见上方。'):'默认只显示最近24小时真实连接报错；正常访问在“全部观察”中。';
+ $('progress').textContent=state.bulk?.state==='running'?'批量复测 '+state.bulk.done+'/'+state.bulk.total+' · '+(state.bulk.current||'准备中')+' · 每路 2 次':state.bulk?.state==='interrupted'?'上次批量任务已中断，不会自动继续。':state.bulk?.state==='completed'?'批量复测完成：'+state.bulk.completed+' 个已测，'+state.bulk.skipped+' 个跳过，'+state.bulk.failed+' 个执行失败。':state.probing?(state.correction?.mode==='off'?'正在参考复测 '+state.probeDomain+'，每路 2 次。':'正在处理纠偏任务，进度见上方。'):'默认只显示最近24小时真实连接报错；正常访问在“全部观察”中。';
  const search=$('search').value.trim().toLowerCase();const visible=rows.filter(r=>(r.domain+' '+r.sources).toLowerCase().includes(search)&&(!$('onlyIssues').checked||(!r.handled&&r.priority>0))).sort((a,b)=>b.priority-a.priority||b.seen-a.seen);
  $('rows').replaceChildren();$('empty').hidden=visible.length>0;$('empty').textContent=rows.length?'没有符合筛选条件的域名。':$('handlingView').value==='handled'?'最近24小时没有已处理的域名。':$('handlingView').value==='all'?'最近24小时还没有可归属域名的观察记录。':'最近24小时没有未处理的真实连接错误。正常访问可在“全部观察”中查看。';
  for(const r of visible){const tr=node('tr','');const domain=node('td','');domain.append(node('div',r.domain,'domain'),node('small',fmt(r.seen)));if(r.handled)domain.append(node('span','已处理','badge handled'));else if(r.newErrors>0)domain.append(node('span','出现新的错误类型或出口','badge reopened'));const route=node('td','');for(const item of r.routes.split(','))route.append(node('span',item,'badge'));route.append(node('small',r.sources||'来源未知'));const count=node('td',r.connections+' 连接 / '+r.errors+' 错误');count.append(node('small',r.directErrors+' 条直连错误'));const advice=node('td','',!r.handled&&r.priority?'issue':'');if(r.proxyEvidence)advice.append(node('strong',proxyLabel(r),'badge proxy-mark'));advice.append(node('div',r.handled?'已处理 · '+fmt(r.handledAt):r.advice));if(r.handled||r.handledReason)advice.append(node('div',(r.handled?'处理原因：':'上次处理原因：')+(r.handledReason||'历史标记，未填写原因'),'handling-reason'));if(r.auto)advice.append(node('small',autoText(r.auto)));const action=node('td','');const btn=node('button','查看');btn.setAttribute('aria-label','查看 '+r.domain);btn.onclick=()=>openDetail(r.domain);const done=node('button',r.handled?'恢复到清单':'标记已处理');done.setAttribute('aria-label',(r.handled?'恢复到清单 ':'标记已处理 ')+r.domain);done.disabled=handlingPending.has(r.domain);done.onclick=()=>changeHandling(r);action.className='row-actions';action.append(btn,done);if(r.handled){const edit=node('button','编辑原因');edit.setAttribute('aria-label','编辑处理原因 '+r.domain);edit.onclick=()=>openHandling(rowFor(r.domain)||r);action.append(edit);}tr.append(domain,route,count,advice,action);$('rows').append(tr);}
@@ -56,22 +55,34 @@ $('loginForm').onsubmit=async e=>{e.preventDefault();const btn=e.target.querySel
 $('logout').onclick=async()=>{try{await api('/api/logout',{});}finally{showLogin();}};
 $('handlingView').onchange=()=>{if($('handlingView').value!=='active')$('onlyIssues').checked=false;if($('detail').open)$('detail').close();refresh();};
 $('search').oninput=()=>state&&render();$('onlyIssues').onchange=()=>state&&render();$('closeDetail').onclick=()=>{$('detail').close();selected=null;};$('detail').addEventListener('close',()=>{selected=null;});
-$('probe').onclick=async()=>{$('probe').disabled=true;try{await api('/api/probe',{domain:selected});$('probeMessage').textContent='参考复测已开始。此按钮只收集参考结果，不直接触发规则发布。';await refresh();}catch(e){$('probeMessage').textContent=e.message;$('probe').disabled=false;}};
+$('probe').onclick=async()=>{if(!confirm('从路由器向 '+selected+' 发起直连、JP 和 HK 各 2 次参考复测。会更新测速历史，不改规则或选择器。继续吗？'))return;$('probe').disabled=true;try{await api('/api/probe',{domain:selected});$('probeMessage').textContent='参考复测已开始。此按钮只收集参考结果，不直接触发规则发布。';await refresh();}catch(e){$('probeMessage').textContent=e.message;$('probe').disabled=false;}};
 const correctionLabels={queued:'等待初测',probing:'正在取证',confirming:'等待分时确认',planning:'发布前校验',suggested:'建议已就绪',prepared:'等待继续',publishing:'确认发布结果',applying:'路由器加载中',verifying:'待完成复验',watching:'等待真实流量',confirmed:'链路已确认',rollback:'正在撤回',rolled_back:'已撤回',blocked:'受保护',inconclusive:'证据不足',resolved:'本轮结束',attention:'需要处理'};
 function renderCorrection(){
  const c=state.correction||{mode:'off',cases:[]};const active=c.mode!=='off';
- $('modeBadge').textContent=c.mode==='auto'?(c.paused?'已暂停新增调整':'自动纠偏'):c.mode==='observe'?'观察决策 · 不发布':'只观察 · 不改规则';
- $('correctionMode').textContent=c.error||(c.mode==='auto'?'自动模式：证据、发布、加载与复验分别跟踪。':c.mode==='observe'?'观察模式：持续复测并生成建议，尚未开启规则发布。':'持续纠偏尚未配置。现有采集与参考复测继续运行。');
- $('correctionScope').textContent=active?'10 分钟内同一设备、协议和端口出现 2 次新错误后取证；确认间隔 '+c.confirmDelaySeconds+' 秒，不同域名串行取证。每日最多 '+c.dailyProbeLimit+' 轮普通探测、'+c.dailyChangeLimit+' 次新增调整；已应用规则的复验独立计数，上限 '+c.verificationLimit+' 次。暂停新增调整后，已开始发送的调整仍会完成应用、验证或撤回。':'需配置路由器探测程序和规则服务后启用；启用自动模式需要在本机明确设置。';
+ $('modeBadge').textContent=c.mode==='auto'?(c.paused?'已暂停新增调整':'自动纠偏'):c.mode==='observe'?'观察决策 · 不发布':'纯被动观测';
+ $('correctionMode').textContent=c.error||(c.mode==='auto'?'手动逐轮取证，证据充分后自动更新域名规则。不会切换代理节点。':c.mode==='observe'?'手动逐轮取证并生成建议，不发布规则。':'只记录已有连接和错误。自动纠偏已关闭，只有手动操作才会发起测试。');
+ renderProbeHealth(c,active);
  $('correctionPause').hidden=!active;$('correctionPause').textContent=c.paused?'继续新增调整':'暂停新增调整';
  $('correctionCases').replaceChildren();const cases=c.cases||[];$('correctionEmpty').hidden=cases.length>0;
- for(const item of cases.slice(0,12)){
+ for(const item of cases){
   const card=node('article','', 'correction-card');const head=node('div','', 'correction-card-head');head.append(node('strong',item.domain,'domain'),node('span',correctionLabels[item.state]||item.state,'badge '+(['attention','blocked','inconclusive'].includes(item.state)?'reopened':item.state==='confirmed'?'handled':'')));
   const direction=item.decision.action==='PROXY'?'直连 → 代理':item.decision.action==='DIRECT'?'代理 → 直连':'保持当前规则';
   card.append(head,node('p',direction,'correction-direction'),node('p',item.reason),node('small',item.source+' · '+(item.network||'未知协议').toUpperCase()+':'+item.port+' · '+fmt(item.updated)));
-  if(item.next>0)card.append(node('small','下次处理：'+fmt(item.next)));
-  if(item.appliedAt)card.append(node('small','自动复验：'+(item.verificationAttempts||0)+'/'+c.verificationLimit+' 次'));
-  const button=node('button','查看证据');button.setAttribute('aria-label','查看纠偏证据 '+item.domain);button.onclick=()=>{selectedCorrection=item.id;$('correctionDetail').showModal();renderCorrectionDetail(item);};card.append(button);if(active&&['attention','blocked','inconclusive','suggested'].includes(item.state)){const retry=node('button','重新核对');retry.onclick=async()=>{retry.disabled=true;try{await api('/api/correction/retry',{domain:item.domain,id:item.id});await refresh();}catch(e){$('notice').textContent=e.message;retry.disabled=false;}};card.append(retry);}$('correctionCases').append(card);
+  const round={queued:'初测',confirming:'确认',verifying:'复验'}[item.state];
+  if(active&&item.next>0)card.append(node('small',(round?'可手动测试时间：':'下次处理：')+fmt(item.next)));
+  if(active&&!c.paused&&round&&item.next>0){
+   const probe=node('button','手动'+round+'一轮','primary');
+   probe.disabled=!!state.probing||item.next>state.now;
+   probe.onclick=async()=>{
+    if(!confirm('仅测试一轮 '+item.domain+'，直连、JP 和 HK 共最多 12 次 HEAD，含对照站 '+c.controls.join('、')+'。'+(c.mode==='auto'?'证据充分后可自动更新该域名规则。':'只生成建议。')+'继续吗？'))return;
+    probe.disabled=true;
+    try{await api('/api/correction/probe',{domain:item.domain,id:item.id,state:item.state,next:item.next});await refresh();}
+    catch(e){$('notice').textContent=e.message;await refresh();}
+   };
+   card.append(probe);
+  }
+  if(item.appliedAt)card.append(node('small','手动复验：'+(item.verificationAttempts||0)+'/'+c.verificationLimit+' 次'));
+  const button=node('button','查看证据');button.setAttribute('aria-label','查看纠偏证据 '+item.domain);button.onclick=()=>{selectedCorrection=item.id;$('correctionDetail').showModal();renderCorrectionDetail(item);};card.append(button);if(active&&!c.paused&&item.reasonCode!=='fixed_exit'&&['attention','blocked','inconclusive','suggested'].includes(item.state)){const retry=node('button','重新核对');retry.onclick=async()=>{if(!confirm('继续核对 '+item.domain+'？本次仅恢复处理，探测仍需手动发起。在自动模式下，证据充分时会更新域名规则，保留当前节点。'))return;retry.disabled=true;try{await api('/api/correction/retry',{domain:item.domain,id:item.id});await refresh();}catch(e){$('notice').textContent=e.message;retry.disabled=false;}};card.append(retry);}$('correctionCases').append(card);
  }
  if(selectedCorrection&&$('correctionDetail').open){const item=cases.find(x=>x.id===selectedCorrection);if(item)renderCorrectionDetail(item);}
 }
@@ -95,3 +106,31 @@ function renderCorrectionDetail(item){
 $('correctionPause').onclick=async()=>{const b=$('correctionPause');b.disabled=true;try{await api('/api/correction/pause',{paused:!state.correction.paused});await refresh();}catch(e){$('notice').textContent=e.message;}finally{b.disabled=false;}};
 $('closeCorrection').onclick=()=>$('correctionDetail').close();$('correctionDetail').addEventListener('close',()=>{selectedCorrection=null;});
 refresh();
+
+function renderProbeHealth(c,active){
+ const h=c.health||{},health=$('runHealth');
+ health.replaceChildren();
+ const add=(label,value)=>{const el=node('div','');el.append(node('small',label),node('strong',value));health.append(el);};
+ const known=h.discovery&&h.discovery!=='unknown';
+ add('普通探测 · 近 7 天',known?h.completed7d+' 完成 / '+h.failed7d+' 失败':'记录不可用');
+ add('新增发布尝试',known?h.publicationAttempts7d+' 次':'—');
+ add('应用记录',known?h.applied7d+' 次':'—');
+ add('通过复验',known?h.verified7d+' 次':'—');
+ const reason=$('runReason');
+ reason.hidden=known&&h.discovery!=='failed'&&!h.failed7d;
+ reason.textContent=known?'近 7 天有 '+h.failed7d+' 次探测流程失败，不能据此判定目标不可达。'+(h.lastReason?'最近纠偏记录 · '+c.lastMessage:''):'纠偏数据读取失败，请检查本地记录。';
+ $('correctionScope').textContent=active?
+  '同一设备、域名和出口在 10 分钟内出现至少 2 次同类 TCP 443 错误后，列为待核对。初测、确认、复验和重试都需逐轮点击。每轮直连、JP、HK 共最多 12 次 HEAD，对照站为 '+(c.controls||[]).join('、')+'。确认至少间隔 '+c.confirmDelaySeconds+' 秒。暂停后已发送的事务仍会继续，复验等待手动操作。':'启动、刷新、收到错误、恢复网络和重启都不会触发测试。手动参考复测会在发起前提示目标和次数，不会自动改规则。';
+ $('protectedRoutes').textContent='固定出口保护覆盖以下域名及其子域名，自动纠偏不修改节点或中转关系。'+(c.protected||[]).join('、');
+ const list=$('probeLog'),rows=c.traces||[];
+ list.replaceChildren();
+ $('traceSummary').textContent=c.traceError?'探测记录不可用':'最近探测记录 · 近 7 天最多 50 条（'+rows.length+'）';
+ const sources={discovery:'初测',confirmation:'分时确认',verification:'规则复验',retry:'重试',manual:'手动复测',bulk:'批量复测',legacy:'旧版复测'};
+ const stages={inspect:'前置检查失败，未请求目标',probe:'探测中断',failed:'参考复测未完成',running:'进行中',interrupted:'已中断'};
+ for(const r of rows){
+  const el=node('div','', 'probe-row');
+  const summary=r.stage==='completed'?r.responses+' / '+r.samples+' 份样本收到响应':stages[r.stage]||r.stage;
+  el.append(node('small',fmt(r.started)),node('b',sources[r.trigger]||r.trigger),node('span',r.domain),node('span',summary+(r.reason?' · '+r.reason:'')));
+  list.append(el);
+ }
+}

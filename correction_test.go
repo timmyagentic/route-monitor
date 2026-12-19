@@ -260,7 +260,7 @@ func correctionFixture(t *testing.T, mode string) (*correctionEngine, *fakeCorre
 	rules := []string{"MATCH,DIRECT"}
 	b := &fakeCorrectionBridge{clock: &clock, rules: rules, direct: "failed", proxy: "response", applied: map[string]routebridge.Response{}}
 	r := &fakeCorrectionRules{s: RuleState{Revision: 1, Release: "base", Rules: rules, RulesHash: routebridge.Hash(rules), NonRulesHash: "non-rules"}, receipts: map[string]RuleReceipt{}}
-	e := &correctionEngine{store: s, config: CorrectionConfig{Mode: mode, Controls: testControls}, bridge: b, rules: r, now: func() time.Time { return clock }}
+	e := &correctionEngine{store: s, config: CorrectionConfig{Enabled: true, Mode: mode, Controls: testControls}, bridge: b, rules: r, now: func() time.Time { return clock }}
 	putCorrectionFault(t, s, clock, "DIRECT")
 	return e, b, r, &clock
 }
@@ -274,7 +274,7 @@ func putCorrectionFault(t *testing.T, s *Store, at time.Time, route string) {
 }
 func correctionStep(t *testing.T, e *correctionEngine) Correction {
 	t.Helper()
-	if _, err := e.Step(context.Background()); err != nil {
+	if _, err := operatorStep(e); err != nil {
 		t.Fatal(err)
 	}
 	c, err := e.store.correction("api.example.com")
@@ -483,6 +483,13 @@ func TestCorrectionPauseBeforeSendAndAfterUncertainSend(t *testing.T) {
 	}
 	correctionStep(t, e)
 	c = advance(t, e, clock, 181)
+	if c.State != "verifying" || e.store.nextCorrection() != 0 {
+		t.Fatal("paused verification scheduled", c.State)
+	}
+	if err := e.store.setCorrectionPaused(false); err != nil {
+		t.Fatal(err)
+	}
+	c = correctionStep(t, e)
 	if c.State != "watching" || r.publishes != 1 || b.applyCalls != 1 {
 		t.Fatal(c.State, r.publishes, b.applyCalls)
 	}
@@ -572,7 +579,7 @@ func TestConfirmationQueueHasPriorityAndOldOwnedRulesStayWatched(t *testing.T) {
 	if err := e.store.saveCorrection(confirmed); err != nil {
 		t.Fatal(err)
 	}
-	due, err := e.store.correctionDue(clock.Unix())
+	due, err := e.store.correctionDue(clock.Unix(), "")
 	if err != nil || due.ID != confirmed.ID {
 		t.Fatal(due.ID, err)
 	}
@@ -715,5 +722,82 @@ func TestOwnedRollbackStillPreparesAtDailyNewRuleLimit(t *testing.T) {
 	}
 	if c.State != "rolled_back" || r.publishes != 2 || len(r.s.Automatic) != 0 {
 		t.Fatal(c.State, c.Reason, r.publishes)
+	}
+}
+
+func TestFixedSuffixSkipsDiscoveryAndPendingPublish(t *testing.T) {
+	e, b, r, clock := correctionFixture(t, "auto")
+	e.config.ProtectedSuffixes = []string{"example.com"}
+	c := correctionStep(t, e)
+	if c.Reason != "fixed_exit" || len(c.Evidence) != 0 || r.publishes != 0 || b.applyCalls != 0 {
+		t.Fatal(c.State, c.Reason)
+	}
+	if e.config.protected("otherexample.com") || !e.config.protected("api.openai.com") {
+		t.Fatal("suffix boundary")
+	}
+	e, b, r, clock = correctionFixture(t, "auto")
+	correctionStep(t, e)
+	c = advance(t, e, clock, 31)
+	if c.State != "publishing" {
+		t.Fatal(c.State)
+	}
+	e.config.ProtectedSuffixes = []string{"example.com"}
+	c = correctionStep(t, e)
+	if c.Reason != "fixed_exit" || r.publishes != 0 || b.applyCalls != 0 {
+		t.Fatal(c.State, c.Reason)
+	}
+}
+
+func TestProbeTraceSeparatesPreflightFromRequests(t *testing.T) {
+	e, _, _, clock := correctionFixture(t, "auto")
+	original := e.bridge
+	e.bridge = correctionBridgeFunc(func(_ context.Context, r routebridge.Request) (routebridge.Response, error) {
+		if r.Operation != "inspect" {
+			t.Fatal("unexpected external test")
+		}
+		return routebridge.Response{}, correctionError{"runtime_file_mismatch"}
+	})
+	correctionStep(t, e)
+	log, err := e.store.traces()
+	if err != nil || len(log) != 1 || log[0].Stage != "inspect" || log[0].Samples != 0 {
+		t.Fatal(log, err)
+	}
+	e.bridge = original
+	advance(t, e, clock, 61)
+	log, err = e.store.traces()
+	if err != nil || len(log) != 2 || log[0].Trigger != "retry" || log[0].Samples != 12 || log[0].Responses != 10 {
+		t.Fatal(log, err)
+	}
+}
+func TestSelectorChangeBeforePublishBlocksWrite(t *testing.T) {
+	e, b, r, clock := correctionFixture(t, "auto")
+	correctionStep(t, e)
+	advance(t, e, clock, 31)
+	b.rules = []string{"MATCH,JP"}
+	c := correctionStep(t, e)
+	if c.Reason != "snapshot_changed" || r.publishes != 0 || b.applyCalls != 0 {
+		t.Fatal(c.State, c.Reason)
+	}
+}
+
+func TestFailedInspectionRequiresFreshErrorsToRecover(t *testing.T) {
+	e, _, _, clock := correctionFixture(t, "auto")
+	original := e.bridge
+	e.bridge = correctionBridgeFunc(func(ctx context.Context, r routebridge.Request) (routebridge.Response, error) {
+		return routebridge.Response{}, correctionError{"runtime_file_mismatch"}
+	})
+	correctionStep(t, e)
+	advance(t, e, clock, 61)
+	c := advance(t, e, clock, 121)
+	if c.State != "attention" {
+		t.Fatal(c.State)
+	}
+	e.bridge = original
+	if advance(t, e, clock, 720).State != "attention" {
+		t.Fatal("replayed history")
+	}
+	putCorrectionFault(t, e.store, *clock, "DIRECT")
+	if c = correctionStep(t, e); c.State != "confirming" {
+		t.Fatal(c.State, c.Reason)
 	}
 }

@@ -8,6 +8,7 @@ import (
 )
 
 var ruleTypes = map[string]string{
+	"IN-NAME": "InName", "IN-TYPE": "InType",
 	"DOMAIN": "Domain", "DOMAIN-SUFFIX": "DomainSuffix", "DOMAIN-KEYWORD": "DomainKeyword",
 	"DOMAIN-REGEX": "DomainRegex", "DOMAIN-WILDCARD": "DomainWildcard",
 	"IP-CIDR": "IPCIDR", "IP-CIDR6": "IPCIDR", "SRC-IP-CIDR": "SrcIPCIDR",
@@ -109,6 +110,15 @@ func parseCoreRules(rules []string) ([]coreRule, error) {
 	return out, nil
 }
 func fileMatchesCore(rules []string, actual []coreRule) bool {
+	return compareRules(rules, actual) == nil
+}
+func compareRules(rules []string, actual []coreRule) error {
 	expected, e := parseCoreRules(rules)
-	return e == nil && reflect.DeepEqual(expected, actual)
+	if e != nil {
+		return e
+	}
+	if !reflect.DeepEqual(expected, actual) {
+		return errors.New("runtime_file_mismatch")
+	}
+	return nil
 }

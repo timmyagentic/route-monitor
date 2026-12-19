@@ -15,6 +15,7 @@ import (
 )
 
 type Event struct {
+	Chain                                        []string `json:"-"`
 	ID, Domain, Source, Route, Rule, Kind, Error string
 	Time                                         int64
 	Network, Node                                string
@@ -153,6 +154,9 @@ func (s *Store) put(events []Event) error {
 			return e
 		}
 		if _, e = tx.Exec(`DELETE FROM events WHERE ts<?`, now-7*86400); e != nil {
+			return e
+		}
+		if _, e = tx.Exec(`DELETE FROM probe_log WHERE started<?`, now-7*86400); e != nil {
 			return e
 		}
 		if _, e = tx.Exec(`DELETE FROM probes WHERE ts<?`, now-7*86400); e != nil {
@@ -476,7 +480,7 @@ func snapshot(data []byte, now int64) ([]Event, error) {
 		if !c.Start.IsZero() {
 			started = c.Start.Unix()
 		}
-		out = append(out, Event{ID: "conn:" + c.ID, Domain: domainName(host), Source: c.Metadata.SourceIP, Route: route, Rule: fmt.Sprintf("%s/%s", c.Rule, c.RulePayload), Kind: "connection", Time: now, Network: strings.ToLower(c.Metadata.Network), Port: port, Node: node, Download: c.Download, StartedAt: started})
+		out = append(out, Event{ID: "conn:" + c.ID, Domain: domainName(host), Source: c.Metadata.SourceIP, Route: route, Rule: fmt.Sprintf("%s/%s", c.Rule, c.RulePayload), Kind: "connection", Time: now, Network: strings.ToLower(c.Metadata.Network), Port: port, Node: node, Chain: c.Chains, Download: c.Download, StartedAt: started})
 	}
 	return out, nil
 }

@@ -44,24 +44,25 @@ type Health struct {
 	Message   string `json:"message"`
 }
 type App struct {
-	lastProbe   time.Time
-	store       *Store
-	router      *Router
-	cfg         Config
-	ctx         context.Context
-	mu          sync.Mutex
-	states      map[string]Health
-	lastFrame   map[string]int64
-	unparsed    int
-	lookupIP    func(context.Context, string) ([]net.IPAddr, error)
-	autoWake    chan struct{}
-	bulkRunning bool
-	probing     bool
-	probeDomain string
-	sessions    map[string]time.Time
-	attempts    map[string][]time.Time
-	subscribers map[chan struct{}]bool
-	correction  *correctionEngine
+	lastProbe               time.Time
+	store                   *Store
+	router                  *Router
+	cfg                     Config
+	ctx                     context.Context
+	mu                      sync.Mutex
+	states                  map[string]Health
+	lastFrame               map[string]int64
+	unparsed                int
+	lookupIP                func(context.Context, string) ([]net.IPAddr, error)
+	autoWake                chan struct{}
+	bulkRunning             bool
+	probing                 bool
+	probeDomain             string
+	googleNode, youtubeNode string
+	sessions                map[string]time.Time
+	attempts                map[string][]time.Time
+	subscribers             map[chan struct{}]bool
+	correction              *correctionEngine
 }
 
 func randomID() string {
@@ -226,6 +227,7 @@ func fail(w http.ResponseWriter, status int, message string) {
 func (a *App) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", a.serviceHealth)
+	mux.HandleFunc("GET /widget/status", a.widgetStatus)
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" && r.URL.Path != "/app.js" && r.URL.Path != "/style.css" {
 			http.NotFound(w, r)
@@ -322,6 +324,7 @@ func (a *App) handler() http.Handler {
 		a.publish()
 		reply(w, map[string]bool{"ok": true})
 	})
+	mux.HandleFunc("POST /api/correction/probe", a.manualCorrectionProbe)
 	mux.HandleFunc("POST /api/correction/retry", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Domain string `json:"domain"`
@@ -453,7 +456,7 @@ func (a *App) handler() http.Handler {
 			fail(w, 400, e.Error())
 			return
 		}
-		go a.runProbe(a.ctx, input.Domain, nodes)
+		go a.runProbe(a.ctx, input.Domain, nodes, "manual")
 		a.publish()
 		reply(w, map[string]any{"ok": true, "nodes": nodes})
 	})
@@ -553,7 +556,28 @@ func main() {
 	check := flag.Bool("check", false, "验证路由器连接")
 	agent := flag.Bool("install-agent", false, "生成登录启动项")
 	service := flag.Bool("service", false, "后台运行并记录有限的生命周期日志")
+	diagnostics := flag.Bool("diagnose", false, "只读输出最近七天的纠偏诊断 JSON")
+	quality := flag.String("quality", "", "从指定 JSON 读取线路并隔离采样一次")
+	report := flag.Duration("quality-report", 0, "只读汇总已记录的线路，例如 24h")
 	flag.Parse()
+	if *quality != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		defer cancel()
+		if err := qualityOnce(ctx, *quality, *dir); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if *report != 0 {
+		result, err := qualitySummary(*dir, *report)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err = json.NewEncoder(os.Stdout).Encode(result); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if *service {
 		writer, err := openServiceLog(*dir)
 		if err != nil {
@@ -584,6 +608,13 @@ func main() {
 	var cfg Config
 	if json.Unmarshal(data, &cfg) != nil {
 		log.Fatal("配置文件格式错误")
+	}
+	cfg.Correction = cfg.Correction.effective()
+	if *diagnostics {
+		if err := diagnosticsCLI(*dir, cfg.Correction.Mode); err != nil {
+			log.Fatal(err)
+		}
+		return
 	}
 	if e = configValid(cfg); e != nil {
 		log.Fatal(e)
@@ -619,7 +650,6 @@ func main() {
 		log.Fatal("自动复测恢复失败")
 	}
 	a.health("storage", true, "")
-	a.resumeBulk(ctx)
 	if cfg.Correction.Mode != "" && cfg.Correction.Mode != "off" {
 		if _, e = store.db.Exec(`UPDATE correction_probes SET status='interrupted',finished=? WHERE status='running'`, time.Now().Unix()); e != nil {
 			log.Fatal("纠偏探测恢复失败")
@@ -629,8 +659,6 @@ func main() {
 			a.correction.rules = newCloudRules(cfg.Correction)
 		}
 		go a.correctionLoop(ctx)
-	} else {
-		go a.autoLoop(ctx)
 	}
 	go a.collect(ctx, "connections", "/connections?interval=5000")
 	go a.collect(ctx, "logs", "/logs?level=warning")

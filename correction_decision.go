@@ -46,6 +46,9 @@ func assessRound(f Fault, e Evidence, controls []string) Decision {
 			if s.Route != route {
 				continue
 			}
+			if s.RouterDNS != e.Samples[0].RouterDNS {
+				return Decision{Code: "mixed_evidence"}
+			}
 			if s.NodeHash == "" || s.NodeHash != e.Snapshot.NodeHashes[route] || s.Time < e.Started || s.Time > e.Finished {
 				return Decision{Code: "mixed_evidence"}
 			}
@@ -128,6 +131,9 @@ func assessEvidence(f Fault, rounds []Evidence, controls []string, now int64) De
 		return d
 	}
 	previous := rounds[len(rounds)-2]
+	if len(previous.Samples) == 0 || previous.Samples[0].RouterDNS != latest.Samples[0].RouterDNS {
+		return Decision{Code: "mixed_evidence"}
+	}
 	if latest.Started-previous.Finished < correctionConfirmDelay || now-previous.Finished > correctionEvidenceAge {
 		return Decision{Code: "confirmation_window"}
 	}
@@ -143,25 +149,33 @@ func assessEvidence(f Fault, rounds []Evidence, controls []string, now int64) De
 }
 
 var correctionReasons = map[string]string{
-	"checking_change":         "分时证据已确认，正在校验规则与终端配置",
-	"ready_to_publish":        "发布前检查通过，等待发送调整请求",
-	"no_public_resolution":    "三路解析均无可用公网地址，暂不换路；新错误可在一天后重新触发",
-	"another_change_pending":  "等待上一项调整完成应用与验证",
-	"cloud_unauthorized":      "规则服务授权未通过，尚未发布",
-	"rules_token_unavailable": "本机规则服务凭据不可用或权限不正确",
-	"cloud_invalid_response":  "规则服务返回的数据不完整，暂停继续操作",
-	"runtime_file_mismatch":   "路由器保存配置与实际内核不一致，暂停自动操作",
-	"snapshot_changed":        "路由器配置或节点已变化，需要重新取证",
-	"configuration_busy":      "路由器正在进行另一项配置更新，稍后重试",
-	"non_rules_changed":       "候选会改变规则之外的配置，已停止应用",
-	"unsupported_rule":        "现有规则包含尚不支持验证的语法，保留当前配置",
-	"generation_failed":       "路由器配置生成未通过，未加载候选",
-	"core_validation_failed":  "内核未通过候选配置校验",
-	"supported_doh_required":  "需要可验证的现有 DoH 上游进行独立解析",
-	"explicit_dns_policy":     "域名有专门的 DNS 或 hosts 配置，保留其现有解析策略",
-	"probe_core_failed":       "隔离探测进程未能启动",
-	"probe_core_timeout":      "隔离探测进程启动超时",
-	"awaiting_evidence":       "等待符合条件的新错误", "awaiting_confirmation": "初测有稳定差异，等待分时确认",
+	"fixed_exit":                "固定出口受保护，已停止自动探测和规则调整",
+	"unexpected_generated_rule": "生成结果超出目标域名，已阻止加载",
+	"rules_outside_domain":      "仅允许增删当前域名的单条分流规则",
+	"checking_change":           "分时证据已确认，正在校验规则与终端配置",
+	"ready_to_publish":          "发布前检查通过，等待发送调整请求",
+	"no_public_resolution":      "三路解析均无可用公网地址，暂不换路；新错误可在一天后重新触发",
+	"another_change_pending":    "等待上一项调整完成应用与验证",
+	"cloud_unauthorized":        "规则服务授权未通过，尚未发布",
+	"rules_token_unavailable":   "本机规则服务凭据不可用或权限不正确",
+	"cloud_invalid_response":    "规则服务返回的数据不完整，暂停继续操作",
+	"unsafe_address":            "解析到非公网目标，停止探测",
+	"router_dns_unavailable":    "路由器解析失败或缺少节点专用 DNS，未切换解析器",
+	"controller_unavailable":    "无法连接路由器内核",
+	"controller_rejected":       "内核拒绝读取状态",
+	"controller_invalid_json":   "内核状态响应无法解析",
+	"runtime_file_mismatch":     "路由器保存配置与实际内核不一致，暂停自动操作",
+	"snapshot_changed":          "路由器配置或节点已变化，需要重新取证",
+	"configuration_busy":        "路由器正在进行另一项配置更新，稍后重试",
+	"non_rules_changed":         "候选会改变规则之外的配置，已停止应用",
+	"unsupported_rule":          "现有规则包含尚不支持验证的语法，保留当前配置",
+	"generation_failed":         "路由器配置生成未通过，未加载候选",
+	"core_validation_failed":    "内核未通过候选配置校验",
+	"supported_doh_required":    "需要可验证的现有 DoH 上游进行独立解析",
+	"explicit_dns_policy":       "域名有专门的 DNS 或 hosts 配置，保留其现有解析策略",
+	"probe_core_failed":         "隔离探测进程未能启动",
+	"probe_core_timeout":        "隔离探测进程启动超时",
+	"awaiting_evidence":         "等待手动取证", "awaiting_confirmation": "初测有稳定差异，等待分时确认",
 	"direct_failed_proxy_usable": "两轮直连均失败，JP/HK 均返回成功响应", "proxy_failed_direct_usable": "两轮代理均失败，直连均返回成功响应",
 	"private_or_invalid_domain": "局域网或无法验证的域名，不自动调整", "unsupported_transport": "首版仅自动判断 TCP 443，其他协议保留人工检查",
 	"unknown_exit": "无法可靠识别实际出口", "unsupported_error": "此类错误不能自动归因于分流",
@@ -174,7 +188,7 @@ var correctionReasons = map[string]string{
 	"cloud_unavailable": "无法确认云端规则状态", "bridge_unavailable": "路由器探测程序不可用", "local_rule_protected": "与路由器人工规则冲突，未覆盖",
 	"cloud_conflict": "云端修订或人工规则有冲突，未覆盖", "subscription_drift": "路由器与云端基线不一致，暂停自动应用",
 	"publish_unknown": "发布结果尚未确认，正在查询原请求回执", "published": "规则已发布，等待终端应用",
-	"applying": "正在应用并核对路由器规则", "applied": "路由器已加载，准备立即复验", "watching": "路径复验通过，等待真实设备连接证据",
+	"applying": "正在应用并核对路由器规则", "applied": "路由器已加载，等待手动复验", "watching": "路径复验通过，等待真实设备连接证据",
 	"confirmed": "已加载、路径复验通过，并观察到新路径接收数据；不等同 App 业务验收",
 	"rollback":  "检测到回归，正在撤销本次自动调整", "rolled_back": "本次自动调整已撤销并恢复终端规则",
 	"manual_intervention": "规则已被其他操作改变，保留当前配置并等待人工处理", "cooldown": "本次故障已结束，冷却后可由新错误重新触发",
@@ -182,8 +196,8 @@ var correctionReasons = map[string]string{
 	"probe_daily_limit":    "今日普通探测额度已用完，等待次日恢复；已应用规则的复验不受影响",
 	"publish_daily_limit":  "今日新增规则额度已用完，等待次日重新确认",
 	"verification_running": "正在复验已应用规则",
-	"verification_resumed": "已恢复旧版限流延迟的复验",
-	"verification_limit":   "自动复验次数已用完，需要人工重新核对",
+	"verification_resumed": "旧版延迟复验等待手动发起",
+	"verification_limit":   "本组手动复验次数已用完，需要人工重新核对",
 	"apply_failed":         "终端应用未通过；先确认现场状态，再决定撤回", "verification_failed": "修改后的路径复验未通过",
 }
 
