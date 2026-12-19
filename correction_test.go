@@ -260,7 +260,7 @@ func correctionFixture(t *testing.T, mode string) (*correctionEngine, *fakeCorre
 	rules := []string{"MATCH,DIRECT"}
 	b := &fakeCorrectionBridge{clock: &clock, rules: rules, direct: "failed", proxy: "response", applied: map[string]routebridge.Response{}}
 	r := &fakeCorrectionRules{s: RuleState{Revision: 1, Release: "base", Rules: rules, RulesHash: routebridge.Hash(rules), NonRulesHash: "non-rules"}, receipts: map[string]RuleReceipt{}}
-	e := &correctionEngine{store: s, config: CorrectionConfig{Mode: mode, Controls: testControls}, bridge: b, rules: r, now: func() time.Time { return clock }}
+	e := &correctionEngine{store: s, config: CorrectionConfig{Enabled: true, Mode: mode, Controls: testControls}, bridge: b, rules: r, now: func() time.Time { return clock }}
 	putCorrectionFault(t, s, clock, "DIRECT")
 	return e, b, r, &clock
 }
@@ -274,7 +274,7 @@ func putCorrectionFault(t *testing.T, s *Store, at time.Time, route string) {
 }
 func correctionStep(t *testing.T, e *correctionEngine) Correction {
 	t.Helper()
-	if _, err := e.Step(context.Background()); err != nil {
+	if _, err := operatorStep(e); err != nil {
 		t.Fatal(err)
 	}
 	c, err := e.store.correction("api.example.com")
@@ -483,6 +483,13 @@ func TestCorrectionPauseBeforeSendAndAfterUncertainSend(t *testing.T) {
 	}
 	correctionStep(t, e)
 	c = advance(t, e, clock, 181)
+	if c.State != "verifying" || e.store.nextCorrection() != 0 {
+		t.Fatal("paused verification scheduled", c.State)
+	}
+	if err := e.store.setCorrectionPaused(false); err != nil {
+		t.Fatal(err)
+	}
+	c = correctionStep(t, e)
 	if c.State != "watching" || r.publishes != 1 || b.applyCalls != 1 {
 		t.Fatal(c.State, r.publishes, b.applyCalls)
 	}
@@ -572,7 +579,7 @@ func TestConfirmationQueueHasPriorityAndOldOwnedRulesStayWatched(t *testing.T) {
 	if err := e.store.saveCorrection(confirmed); err != nil {
 		t.Fatal(err)
 	}
-	due, err := e.store.correctionDue(clock.Unix())
+	due, err := e.store.correctionDue(clock.Unix(), "")
 	if err != nil || due.ID != confirmed.ID {
 		t.Fatal(due.ID, err)
 	}

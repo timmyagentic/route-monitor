@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"time"
@@ -121,7 +120,7 @@ func (a *App) releaseProbe() {
 	a.wakeAuto()
 }
 
-// Reserve the same slot as manual probes. Stream health gates all automatic network work.
+// Reserve the same slot as manual probes. Do not start evidence collection on a stale stream.
 func (a *App) reserveProbe(now time.Time, manualCooldown time.Duration) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -130,70 +129,4 @@ func (a *App) reserveProbe(now time.Time, manualCooldown time.Duration) bool {
 	}
 	a.probing = true
 	return true
-}
-func (a *App) autoLoop(ctx context.Context) {
-	for ctx.Err() == nil {
-		select {
-		case <-ctx.Done():
-			return
-		case <-a.autoWake:
-		}
-		now := time.Now()
-		if !a.reserveProbe(now, time.Minute) {
-			continue
-		}
-		domain, next, e := a.store.claimAuto(now)
-		if domain == "" {
-			// Do not wake ourselves when there is no candidate.
-			a.mu.Lock()
-			a.probing = false
-			a.mu.Unlock()
-			if e != nil {
-				a.health("storage", false, "自动复测状态写入失败")
-				continue
-			}
-			if !next.IsZero() {
-				timer := time.NewTimer(time.Until(next))
-				select {
-				case <-ctx.Done():
-					timer.Stop()
-					return
-				case <-timer.C:
-					a.wakeAuto()
-				}
-			}
-			continue
-		}
-		a.mu.Lock()
-		a.probeDomain = domain
-		a.mu.Unlock()
-		a.publish()
-		a.executeAuto(ctx, domain)
-	}
-}
-func (a *App) executeAuto(ctx context.Context, domain string) {
-	state, reason := "completed", "三路复测已完成；不会自动重复"
-	pre, cancel := context.WithTimeout(ctx, 10*time.Second)
-	e := a.safeTarget(pre, domain)
-	var nodes map[string]string
-	if e == nil {
-		nodes, e = a.nodes(pre)
-	}
-	cancel()
-	if e != nil {
-		state = "skipped"
-		reason = e.Error()
-		a.releaseProbe()
-	} else if e = a.runProbe(ctx, domain, nodes, "legacy"); e != nil {
-		state = "failed"
-		reason = e.Error()
-	}
-	if ctx.Err() != nil {
-		state = "interrupted"
-		reason = "服务停止，复测未完成；不自动重试"
-	}
-	if e = a.store.finishAuto(domain, state, reason, time.Now()); e != nil {
-		a.health("storage", false, "自动复测结果写入失败")
-	}
-	a.publish()
 }

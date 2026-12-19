@@ -44,24 +44,25 @@ type Health struct {
 	Message   string `json:"message"`
 }
 type App struct {
-	lastProbe   time.Time
-	store       *Store
-	router      *Router
-	cfg         Config
-	ctx         context.Context
-	mu          sync.Mutex
-	states      map[string]Health
-	lastFrame   map[string]int64
-	unparsed    int
-	lookupIP    func(context.Context, string) ([]net.IPAddr, error)
-	autoWake    chan struct{}
-	bulkRunning bool
-	probing     bool
-	probeDomain string
-	sessions    map[string]time.Time
-	attempts    map[string][]time.Time
-	subscribers map[chan struct{}]bool
-	correction  *correctionEngine
+	lastProbe               time.Time
+	store                   *Store
+	router                  *Router
+	cfg                     Config
+	ctx                     context.Context
+	mu                      sync.Mutex
+	states                  map[string]Health
+	lastFrame               map[string]int64
+	unparsed                int
+	lookupIP                func(context.Context, string) ([]net.IPAddr, error)
+	autoWake                chan struct{}
+	bulkRunning             bool
+	probing                 bool
+	probeDomain             string
+	googleNode, youtubeNode string
+	sessions                map[string]time.Time
+	attempts                map[string][]time.Time
+	subscribers             map[chan struct{}]bool
+	correction              *correctionEngine
 }
 
 func randomID() string {
@@ -323,6 +324,7 @@ func (a *App) handler() http.Handler {
 		a.publish()
 		reply(w, map[string]bool{"ok": true})
 	})
+	mux.HandleFunc("POST /api/correction/probe", a.manualCorrectionProbe)
 	mux.HandleFunc("POST /api/correction/retry", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Domain string `json:"domain"`
@@ -607,6 +609,7 @@ func main() {
 	if json.Unmarshal(data, &cfg) != nil {
 		log.Fatal("配置文件格式错误")
 	}
+	cfg.Correction = cfg.Correction.effective()
 	if *diagnostics {
 		if err := diagnosticsCLI(*dir, cfg.Correction.Mode); err != nil {
 			log.Fatal(err)
@@ -647,7 +650,6 @@ func main() {
 		log.Fatal("自动复测恢复失败")
 	}
 	a.health("storage", true, "")
-	a.resumeBulk(ctx)
 	if cfg.Correction.Mode != "" && cfg.Correction.Mode != "off" {
 		if _, e = store.db.Exec(`UPDATE correction_probes SET status='interrupted',finished=? WHERE status='running'`, time.Now().Unix()); e != nil {
 			log.Fatal("纠偏探测恢复失败")
@@ -657,8 +659,6 @@ func main() {
 			a.correction.rules = newCloudRules(cfg.Correction)
 		}
 		go a.correctionLoop(ctx)
-	} else {
-		go a.autoLoop(ctx)
 	}
 	go a.collect(ctx, "connections", "/connections?interval=5000")
 	go a.collect(ctx, "logs", "/logs?level=warning")

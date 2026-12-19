@@ -16,6 +16,7 @@ import (
 )
 
 type CorrectionConfig struct {
+	Enabled           bool     `json:"enabled,omitempty"`
 	ProtectedSuffixes []string `json:"protectedSuffixes,omitempty"`
 	RouterDNS         bool     `json:"routerDNS,omitempty"`
 	Mode              string   `json:"mode"` // off, observe, auto; no browser endpoint enables auto
@@ -31,6 +32,13 @@ type CorrectionConfig struct {
 
 var fixedServices = []string{"openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com", "claude.ai", "claude.com", "anthropic.com"}
 
+// Legacy auto/observe modes never count as consent after an upgrade.
+func (c CorrectionConfig) effective() CorrectionConfig {
+	if !c.Enabled || c.Mode == "" {
+		c.Mode = "off"
+	}
+	return c
+}
 func (c CorrectionConfig) protected(domain string) bool {
 	domain = strings.ToLower(strings.TrimSuffix(domain, "."))
 	for _, list := range [][]string{fixedServices, c.ProtectedSuffixes} {
@@ -338,9 +346,14 @@ func (s *Store) freshFaults(now time.Time, includeHandled bool) ([]Fault, error)
 	}
 	return out, rows.Err()
 }
-func (s *Store) correctionDue(now int64) (Correction, error) {
+
+// Only transaction work can run on a timer. A due probe needs an explicit
+// authenticated request for its current case and round.
+const backgroundFilter = " AND state NOT IN ('queued','confirming','verifying')"
+
+func (s *Store) correctionDue(now int64, filter string) (Correction, error) {
 	var body string
-	e := s.db.QueryRow(`SELECT body FROM correction_cases WHERE next_at>0 AND next_at<=?`+s.correctionPauseFilter()+` ORDER BY CASE WHEN state IN ('publishing','applying','verifying','rollback') THEN 0 WHEN state IN ('confirming','probing','planning') THEN 1 ELSE 2 END,CASE WHEN json_extract(body,'$.fault.error')='DNS 解析错误' THEN 1 ELSE 0 END,next_at,updated LIMIT 1`, now).Scan(&body)
+	e := s.db.QueryRow(`SELECT body FROM correction_cases WHERE next_at>0 AND next_at<=?`+filter+s.correctionPauseFilter()+` ORDER BY CASE WHEN state IN ('publishing','applying','verifying','rollback') THEN 0 WHEN state IN ('confirming','probing','planning') THEN 1 ELSE 2 END,CASE WHEN json_extract(body,'$.fault.error')='DNS 解析错误' THEN 1 ELSE 0 END,next_at,updated LIMIT 1`, now).Scan(&body)
 	if e != nil {
 		return Correction{}, e
 	}
@@ -348,7 +361,7 @@ func (s *Store) correctionDue(now int64) (Correction, error) {
 }
 func (s *Store) nextCorrection() int64 {
 	var next sql.NullInt64
-	s.db.QueryRow(`SELECT MIN(next_at) FROM correction_cases WHERE next_at>0` + s.correctionPauseFilter()).Scan(&next)
+	s.db.QueryRow(`SELECT MIN(next_at) FROM correction_cases WHERE next_at>0` + backgroundFilter + s.correctionPauseFilter()).Scan(&next)
 	return next.Int64
 }
 

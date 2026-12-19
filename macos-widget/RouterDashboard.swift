@@ -56,10 +56,6 @@ struct RouterDashboard: View {
                     .accessibilityHidden(true)
                 Text(routerLabel)
                     .fontWeight(.semibold)
-                if let latency = snapshot.latency, !stale {
-                    Text("\(latency, specifier: "%.2f") ms")
-                        .monospacedDigit()
-                }
                 Spacer(minLength: 8)
                 Text(healthLabel)
                     .foregroundStyle(.secondary)
@@ -72,9 +68,9 @@ struct RouterDashboard: View {
     private var routerLabel: String {
         if stale { return "状态待更新" }
         switch snapshot.router {
-        case .online: return "网关在线"
+        case .online: return "路由器已连接"
         case .noReply: return "网关无响应"
-        case .unavailable: return "网关未确认"
+        case .unavailable: return "路由器未确认"
         }
     }
 
@@ -193,7 +189,7 @@ struct RouterDashboard: View {
             Text(name)
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(.secondary)
-            Text(stale ? "待更新" : node ?? "未知")
+            Text(stale ? "待更新" : node ?? "暂无连接")
                 .font(.system(size: 12, weight: .semibold))
                 .lineLimit(1)
                 .truncationMode(.middle)

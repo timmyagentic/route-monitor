@@ -123,6 +123,10 @@ func (a *App) collect(ctx context.Context, kind, path string) {
 			}
 			a.mu.Lock()
 			a.lastFrame[kind] = now
+			if kind == "connections" {
+				a.googleNode = observedNode(events, "Google")
+				a.youtubeNode = observedNode(events, "YouTube")
+			}
 			a.mu.Unlock()
 			a.publish()
 			a.wakeAuto()

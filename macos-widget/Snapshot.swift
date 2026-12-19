@@ -11,7 +11,6 @@ struct Snapshot: Codable, Sendable {
 
     let sampledAt: Date?
     let router: Router
-    let latency: Double?
     let core: Bool
     let monitor: Monitor
     let google: String?
@@ -19,7 +18,7 @@ struct Snapshot: Codable, Sendable {
     var activity: Activity? = nil
 
     static let unavailable = Self(
-        sampledAt: nil, router: .unavailable, latency: nil, core: false,
+        sampledAt: nil, router: .unavailable, core: false,
         monitor: .unavailable, google: nil, youtube: nil
     )
 }

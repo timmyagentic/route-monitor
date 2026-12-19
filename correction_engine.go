@@ -575,7 +575,7 @@ func (e *correctionEngine) retryVerification(c *Correction, reason string) error
 func (e *correctionEngine) Step(ctx context.Context) (bool, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.config.Mode == "off" || e.config.Mode == "" {
+	if !e.config.Enabled || e.config.Mode == "off" || e.config.Mode == "" {
 		return false, nil
 	}
 	paused := e.store.correctionPaused()
@@ -587,7 +587,7 @@ func (e *correctionEngine) Step(ctx context.Context) (bool, error) {
 			return false, err
 		}
 	}
-	c, err := e.store.correctionDue(e.now().Unix())
+	c, err := e.store.correctionDue(e.now().Unix(), backgroundFilter)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -605,16 +605,12 @@ func (e *correctionEngine) Step(ctx context.Context) (bool, error) {
 		return true, e.closeCase(&c, "blocked", "fixed_exit", 3600)
 	}
 	switch c.State {
-	case "queued", "confirming":
-		return true, e.testCase(ctx, &c)
 	case "probing":
 		return true, e.save(&c, "queued", "interrupted", e.now().Unix())
 	case "publishing":
 		return true, e.publishChange(ctx, &c)
 	case "applying":
 		return true, e.applyChange(ctx, &c)
-	case "verifying":
-		return true, e.verifyChange(ctx, &c)
 	case "rollback":
 		return true, e.prepareChange(ctx, &c)
 	case "planning":
@@ -677,4 +673,27 @@ func (e *correctionEngine) Retry(domain, id string) error {
 		}
 	}
 	return e.save(&c, "queued", "awaiting_evidence", e.now().Unix())
+}
+
+// Each invocation covers exactly one round; no grant survives this call.
+func (e *correctionEngine) manualRound(ctx context.Context, domain, id, state string, next int64) error {
+	if !e.mu.TryLock() {
+		return correctionError{"correction_busy"}
+	}
+	defer e.mu.Unlock()
+	if e.config.effective().Mode == "off" || e.store.correctionPaused() || e.config.protected(domain) {
+		return correctionError{"probe_disabled"}
+	}
+	c, err := e.store.correction(domain)
+	if err != nil || c.ID != id || c.State != state || c.Next != next || c.Next <= 0 || c.Next > e.now().Unix() {
+		return correctionError{"case_changed"}
+	}
+	switch c.State {
+	case "queued", "confirming":
+		return e.testCase(ctx, &c)
+	case "verifying":
+		return e.verifyChange(ctx, &c)
+	default:
+		return correctionError{"case_changed"}
+	}
 }

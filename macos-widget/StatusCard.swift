@@ -57,20 +57,6 @@ struct StatusCard: View {
                 Text("路由器\(routerLabel)")
                     .font(.system(size: 12, weight: .semibold))
                 Spacer(minLength: 8)
-                if let latency = snapshot.latency, !stale {
-                    Text(latency, format: .number.precision(.fractionLength(1...2)))
-                        .font(.system(size: 18, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .accessibilityLabel(Text("网关延迟 \(latency, specifier: "%.2f") 毫秒"))
-                    Text("ms")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                } else {
-                    Text("延迟未知")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                }
             }
             .frame(minHeight: 22)
             .padding(.top, 6)
@@ -95,7 +81,7 @@ struct StatusCard: View {
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.secondary)
                 .frame(width: 59, alignment: .leading)
-            Text(stale ? "待更新" : node ?? "未知")
+            Text(stale ? "待更新" : node ?? "暂无连接")
                 .font(.system(size: 11, weight: .semibold))
                 .lineLimit(1)
                 .truncationMode(.middle)

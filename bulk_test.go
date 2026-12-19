@@ -168,7 +168,7 @@ func TestBulkCompletesSerialDomainsAndSkipsUnsafe(t *testing.T) {
 		t.Fatal("manual bulk spent auto quota")
 	}
 }
-func TestBulkCrashRecoveryAndEligibilityRecheck(t *testing.T) {
+func TestBulkStartupInterruptsWithoutResume(t *testing.T) {
 	a := newTestApp(t)
 	now := time.Now().Unix()
 	a.store.put([]Event{{ID: "a", Domain: "a.example.com", Kind: "error", Time: now}})
@@ -183,7 +183,7 @@ func TestBulkCrashRecoveryAndEligibilityRecheck(t *testing.T) {
 	}
 	var state string
 	a.store.db.QueryRow(`SELECT state FROM bulk_items WHERE job=?`, id).Scan(&state)
-	if state != "pending" {
+	if state != "interrupted" || a.store.bulkStatus().State != "interrupted" {
 		t.Fatal(state)
 	}
 	a.store.db.QueryRow(`SELECT state FROM probe_batches WHERE batch='interrupted'`).Scan(&state)

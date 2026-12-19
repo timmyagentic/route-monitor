@@ -9,7 +9,7 @@ struct StatusEntry: TimelineEntry {
     static let example = Self(
         date: .now,
         snapshot: Snapshot(
-            sampledAt: .now, router: .online, latency: 0.48, core: true, monitor: .healthy,
+            sampledAt: .now, router: .online, core: true, monitor: .healthy,
             google: "香港 01", youtube: "日本 02",
             activity: Activity(
                 connections: 1482, errors: 16, sources: 4, pending: 3,
@@ -59,7 +59,7 @@ struct NetworkStatusWidget: Widget {
                 .widgetURL(SnapshotLink.pageURL)
         }
         .configurationDisplayName("路由器状态")
-        .description("查看网关与路由器节点、24 小时分流统计、异常和持续纠偏状态。")
+        .description("查看连接中观测到的出口、24 小时分流统计、异常和持续纠偏状态。")
         .supportedFamilies([.systemMedium, .systemLarge])
     }
 }

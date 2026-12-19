@@ -2,14 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
 	"time"
 )
 
 func (a *App) correctionState() map[string]any {
-	mode := a.cfg.Correction.Mode
-	if mode == "" {
-		mode = "off"
-	}
+	mode := a.cfg.Correction.effective().Mode
 	rows, err := a.store.corrections()
 	if err != nil {
 		return map[string]any{"mode": mode, "error": "读取纠偏记录失败"}
@@ -73,4 +72,25 @@ func (a *App) correctionLoop(ctx context.Context) {
 			due = timer.C
 		}
 	}
+}
+
+func (a *App) manualCorrectionProbe(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Domain, ID, State string
+		Next              int64
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&input) != nil || input.Domain == "" || domainName(input.Domain) != input.Domain || input.ID == "" {
+		fail(w, 400, "无效的纠偏记录")
+		return
+	}
+	if a.correction == nil || !a.reserveProbe(time.Now(), 0) {
+		fail(w, 409, "纠偏未开启、采集不可用或已有复测")
+		return
+	}
+	defer a.releaseProbe()
+	if err := a.correction.manualRound(r.Context(), input.Domain, input.ID, input.State, input.Next); err != nil {
+		fail(w, 409, "本轮未执行或未完成，请刷新查看状态")
+		return
+	}
+	reply(w, map[string]bool{"ok": true})
 }

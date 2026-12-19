@@ -8,7 +8,7 @@
 
 - 使用 macOS；公开 ZIP 包含 Apple Silicon/Intel 通用应用，不需要 Go、Python、Node 或 SSH。
 - 只在目标 Mac 确认用户实际的 Mihomo API 地址和访问方式，不套用 README 示例 IP 或其他机器的配置。
-- 检查 `~/Applications/Route Monitor.app`、`~/Library/Application Support/RouteMonitor/` 和 `~/Library/LaunchAgents/local.route-monitor.plist`。已有安装保留配置、页面密码、历史和纠偏模式；先报告当前模式，不擅自把已有模式改成 off 或 auto。
+- 检查 `~/Applications/Route Monitor.app`、`~/Library/Application Support/RouteMonitor/` 和 `~/Library/LaunchAgents/local.route-monitor.plist`。保留配置、密码和历史；旧配置缺少 correction.enabled 时生效模式为 off。默认不设置该开关，不恢复批量任务，不主动测速。升级前检查在途事务，明确告知用户恢复纠偏后仍需逐轮手动取证。
 - 用户仅要求检查时保持只读；已授权安装或升级时再执行安装器。它会重启本应用服务，不应操作其他服务。
 
 ## 2. 下载并验证同一正式版

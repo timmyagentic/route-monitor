@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Default to passive streams. Require an explicit click per test round and opt-in for automatic rule changes. Remove gateway pings and latency from both widget sizes.
+
 - Guard automatic domain corrections against fixed routes, selector drift and unrelated DNS changes. Show separate collection, probe, publication and verification evidence. Include the existing macOS widget.
 
 - Add a manual path launcher with offline history and no automatic scheduling.

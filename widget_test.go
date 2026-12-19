@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,34 +12,14 @@ import (
 	"time"
 )
 
-func TestWidgetStatusUsesRouterSelectionsAndRequiresLocalWidget(t *testing.T) {
+func TestWidgetUsesOnlyExistingConnections(t *testing.T) {
 	const secret = "fixture-router-bearer"
 	var reads atomic.Int32
-	var broken atomic.Bool
-	router := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "GET" || r.URL.Path != "/proxies" || r.Header.Get("Authorization") != "Bearer "+secret {
-			t.Errorf("unexpected request to router: %s %s", r.Method, r.URL.Path)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		reads.Add(1)
-		if broken.Load() {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		fmt.Fprint(w, `{"proxies":{
-			"Google":{"type":"Selector","now":"Asia","all":["Asia"]},
-			"Asia":{"type":"URLTest","now":"Tokyo 01","all":["Tokyo 01"]},
-			"YouTube":{"type":"Selector","now":"Singapore 02","all":["Singapore 02"]},
-			"Tokyo 01":{"type":"Shadowsocks"},
-			"Singapore 02":{"type":"Shadowsocks"}
-		}}`)
-	}))
+	router := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reads.Add(1); w.WriteHeader(500) }))
 	defer router.Close()
-
 	app := newTestApp(t)
 	app.router = newRouter(router.URL, secret)
-	// Keep the ICMP leg in-process without contacting a real router.
+	app.googleNode, app.youtubeNode = "Tokyo 01", "Singapore 02"
 	app.cfg.Router = ""
 	app.states = map[string]Health{
 		"connections": {Connected: true}, "logs": {Connected: true}, "storage": {Connected: true},
@@ -75,7 +55,7 @@ func TestWidgetStatusUsesRouterSelectionsAndRequiresLocalWidget(t *testing.T) {
 		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &snapshot) != nil {
 			t.Fatalf("bad widget response: %d %s", w.Code, w.Body.String())
 		}
-		if strings.Contains(w.Body.String(), secret) || w.Header().Get("Cache-Control") != "no-store" {
+		if strings.Contains(w.Body.String(), "latency") || strings.Contains(w.Body.String(), secret) || w.Header().Get("Cache-Control") != "no-store" {
 			t.Fatal("unexpected credential or cache behavior")
 		}
 		return snapshot
@@ -84,48 +64,25 @@ func TestWidgetStatusUsesRouterSelectionsAndRequiresLocalWidget(t *testing.T) {
 	if snapshot.Google != "Tokyo 01" || snapshot.YouTube != "Singapore 02" || !snapshot.Core {
 		t.Fatalf("wrong router selections: %+v", snapshot)
 	}
-	if snapshot.Router != "online" || snapshot.Latency != nil || snapshot.Monitor != "healthy" {
+	if snapshot.Router != "online" || reads.Load() != 0 || snapshot.Monitor != "healthy" {
 		t.Fatalf("wrong reachability or health: %+v", snapshot)
 	}
 	if snapshot.SampledAt == 0 {
 		t.Fatal("snapshot has no observation time")
 	}
 
-	broken.Store(true)
 	app.lastFrame["connections"] = time.Now().Add(-time.Minute).Unix()
 	snapshot = readSnapshot(request("[::1]:40000", true))
 	if snapshot.Google != "" || snapshot.YouTube != "" || snapshot.Core ||
-		snapshot.Router != "online" || snapshot.Monitor != "degraded" {
+		snapshot.Router != "unavailable" || snapshot.Monitor != "degraded" || reads.Load() != 0 {
 		t.Fatalf("router authentication failure reported as fresh data: %+v", snapshot)
 	}
 }
 
-func TestWidgetNodeRejectsAmbiguousSelections(t *testing.T) {
-	proxies := map[string]proxyInfo{
-		"cycle":   {Type: "Selector", Now: "cycle", All: []string{"cycle"}},
-		"balance": {Type: "LoadBalance", Now: "node", All: []string{"node"}},
-		"invalid": {Type: "Selector", Now: "node", All: []string{"other"}},
-		"node":    {Type: "Shadowsocks"},
-	}
-	for _, group := range []string{"cycle", "balance", "invalid", "missing"} {
-		if got := selectedWidgetNode(proxies, group); got != "" {
-			t.Errorf("%s resolved to %q", group, got)
-		}
-	}
-}
-
-func TestWidgetGatewayPingReportsOnlyMeasuredLatency(t *testing.T) {
-	online := parseGatewayPing("round-trip min/avg/max/stddev = 0.1/0.5/0.9/0.4 ms\n")
-	if online.state != "online" || online.latency == nil || *online.latency != 0.5 {
-		t.Fatalf("unexpected result: %+v", online)
-	}
-	noReply := parseGatewayPing("1 packets transmitted, 0 packets received, 100.0% packet loss\n")
-	if noReply.state != "noReply" || noReply.latency != nil {
-		t.Fatalf("unexpected result: %+v", noReply)
-	}
-	failed := parseGatewayPing("")
-	if failed.state != "unavailable" || failed.latency != nil {
-		t.Fatalf("unexpected result: %+v", failed)
+func TestWidgetUsesObservedNodesOnly(t *testing.T) {
+	events, err := snapshot([]byte(`{"connections":[{"id":"a","chains":["jp","JP","Google"]},{"id":"b","chains":["hk","HK","YouTube"]},{"id":"c","chains":["jp","JP","YouTube"]}]}`), 1)
+	if err != nil || observedNode(events, "Google") != "jp" || observedNode(events, "YouTube") != "多个出口" || observedNode(events, "unknown") != "" {
+		t.Fatal(events, err)
 	}
 }
 

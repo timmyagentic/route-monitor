@@ -175,7 +175,7 @@ var correctionReasons = map[string]string{
 	"explicit_dns_policy":       "域名有专门的 DNS 或 hosts 配置，保留其现有解析策略",
 	"probe_core_failed":         "隔离探测进程未能启动",
 	"probe_core_timeout":        "隔离探测进程启动超时",
-	"awaiting_evidence":         "等待符合条件的新错误", "awaiting_confirmation": "初测有稳定差异，等待分时确认",
+	"awaiting_evidence":         "等待手动取证", "awaiting_confirmation": "初测有稳定差异，等待分时确认",
 	"direct_failed_proxy_usable": "两轮直连均失败，JP/HK 均返回成功响应", "proxy_failed_direct_usable": "两轮代理均失败，直连均返回成功响应",
 	"private_or_invalid_domain": "局域网或无法验证的域名，不自动调整", "unsupported_transport": "首版仅自动判断 TCP 443，其他协议保留人工检查",
 	"unknown_exit": "无法可靠识别实际出口", "unsupported_error": "此类错误不能自动归因于分流",
@@ -188,7 +188,7 @@ var correctionReasons = map[string]string{
 	"cloud_unavailable": "无法确认云端规则状态", "bridge_unavailable": "路由器探测程序不可用", "local_rule_protected": "与路由器人工规则冲突，未覆盖",
 	"cloud_conflict": "云端修订或人工规则有冲突，未覆盖", "subscription_drift": "路由器与云端基线不一致，暂停自动应用",
 	"publish_unknown": "发布结果尚未确认，正在查询原请求回执", "published": "规则已发布，等待终端应用",
-	"applying": "正在应用并核对路由器规则", "applied": "路由器已加载，准备立即复验", "watching": "路径复验通过，等待真实设备连接证据",
+	"applying": "正在应用并核对路由器规则", "applied": "路由器已加载，等待手动复验", "watching": "路径复验通过，等待真实设备连接证据",
 	"confirmed": "已加载、路径复验通过，并观察到新路径接收数据；不等同 App 业务验收",
 	"rollback":  "检测到回归，正在撤销本次自动调整", "rolled_back": "本次自动调整已撤销并恢复终端规则",
 	"manual_intervention": "规则已被其他操作改变，保留当前配置并等待人工处理", "cooldown": "本次故障已结束，冷却后可由新错误重新触发",
@@ -196,8 +196,8 @@ var correctionReasons = map[string]string{
 	"probe_daily_limit":    "今日普通探测额度已用完，等待次日恢复；已应用规则的复验不受影响",
 	"publish_daily_limit":  "今日新增规则额度已用完，等待次日重新确认",
 	"verification_running": "正在复验已应用规则",
-	"verification_resumed": "已恢复旧版限流延迟的复验",
-	"verification_limit":   "自动复验次数已用完，需要人工重新核对",
+	"verification_resumed": "旧版延迟复验等待手动发起",
+	"verification_limit":   "本组手动复验次数已用完，需要人工重新核对",
 	"apply_failed":         "终端应用未通过；先确认现场状态，再决定撤回", "verification_failed": "修改后的路径复验未通过",
 }
 
