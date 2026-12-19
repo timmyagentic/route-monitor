@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/gorilla/websocket"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -46,14 +47,59 @@ func (r *Router) get(ctx context.Context, path string, target any) (int, error) 
 	}
 	return res.StatusCode, e
 }
+
+// subscription is the read-only part of a controller WebSocket.
+type subscription interface {
+	SetReadLimit(int64)
+	SetReadDeadline(time.Time) error
+	ReadMessage() (int, []byte, error)
+	Close() error
+}
+
 func (a *App) collect(ctx context.Context, kind, path string) {
-	backoff := time.Second
+	headers := http.Header{"Authorization": []string{"Bearer " + a.router.Secret}}
+	dialer := websocket.Dialer{Proxy: nil, HandshakeTimeout: 8 * time.Second, NetDialContext: (&net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}).DialContext}
+	endpoint := strings.Replace(a.router.Base, "http", "ws", 1) + path
+	a.follow(ctx, kind, func() (subscription, *http.Response, error) {
+		return dialer.DialContext(ctx, endpoint, headers)
+	})
+}
+
+// The first six waits add up to at least 61s. A single subscription can
+// therefore dial at most six times in any minute, even for immediate EOF.
+// Keep jitter at the cap too, so two failing streams don't retry in lockstep.
+func reconnectDelay(failures int) time.Duration {
+	steps := [...]time.Duration{0, 1, 2, 4, 8, 16, 30}
+	if failures >= len(steps) {
+		return 54*time.Second + rand.N(6*time.Second)
+	}
+	base := steps[failures] * time.Second
+	if base == 0 {
+		return 0
+	}
+	return base + rand.N(base/5)
+}
+
+func (a *App) follow(ctx context.Context, kind string, dial func() (subscription, *http.Response, error)) {
+	failures := 0
+	var lastFailureMark time.Time
 	for ctx.Err() == nil {
-		headers := http.Header{"Authorization": []string{"Bearer " + a.router.Secret}}
-		dialer := websocket.Dialer{Proxy: nil, HandshakeTimeout: 8 * time.Second, NetDialContext: (&net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}).DialContext}
-		endpoint := strings.Replace(a.router.Base, "http", "ws", 1) + path
-		conn, resp, e := dialer.DialContext(ctx, endpoint, headers)
+		if delay := reconnectDelay(failures); delay > 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(delay):
+			}
+			if ctx.Err() != nil {
+				return
+			}
+		}
+		conn, resp, e := dial()
 		if e != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			failures++
 			message := "连接失败，正在重试"
 			switch {
 			case errors.Is(e, syscall.EPERM), errors.Is(e, syscall.EACCES):
@@ -66,89 +112,96 @@ func (a *App) collect(ctx context.Context, kind, path string) {
 			if resp != nil {
 				message = fmt.Sprintf("HTTP %d，正在重试", resp.StatusCode)
 			}
-			a.mark(kind, "connect_failed")
+			// Preserve the outage boundary and a periodic failure mark, without
+			// repeatedly writing identical failures during a prolonged outage.
+			if lastFailureMark.IsZero() || time.Since(lastFailureMark) >= time.Minute {
+				a.mark(kind, "connect_failed")
+				lastFailureMark = time.Now()
+			}
 			a.health(kind, false, message)
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(backoff):
-			}
-			if backoff < 30*time.Second {
-				backoff *= 2
-			}
 			continue
 		}
-		backoff = time.Second
+		lastFailureMark = time.Time{}
+		connectedAt := time.Now()
 		a.mark(kind, "connected")
 		a.health(kind, true, "")
-		conn.SetReadLimit(8 << 20)
-		stop := make(chan struct{})
-		go func() {
-			select {
-			case <-ctx.Done():
-				conn.Close()
-			case <-stop:
-			}
-		}()
-		for ctx.Err() == nil {
-			if kind == "connections" {
-				conn.SetReadDeadline(time.Now().Add(30 * time.Second))
-			}
-			_, data, e := conn.ReadMessage()
-			if e != nil {
-				break
-			}
-			now := time.Now().Unix()
-			var events []Event
-			if kind == "connections" {
-				events, e = snapshot(data, now)
-			} else {
-				v, ok := parseLog(data, randomID(), now)
-				if ok {
-					events = []Event{v}
-				} else {
-					a.mu.Lock()
-					a.unparsed++
-					a.mu.Unlock()
-					a.mark(kind, "unparsed")
-					continue
-				}
-			}
-			if e != nil {
-				a.mark(kind, "unparsed")
-				a.health(kind, true, "部分数据无法解析")
-				if len(events) == 0 {
-					continue
-				}
-			}
-			mark := collectionMark{At: now, Stream: kind, State: "frame", Records: len(events)}
-			if kind == "connections" {
-				a.mu.Lock()
-				open := a.states["logs"].Connected
-				a.mu.Unlock()
-				mark.LogsOpen = &open
-			}
-			if e = a.store.record(mark, events); e != nil {
-				a.health("storage", false, "数据库写入失败")
-				continue
-			}
-			a.health("storage", true, "")
-			a.mu.Lock()
-			a.lastFrame[kind] = now
-			if kind == "connections" {
-				a.googleNode = observedNode(events, "Google")
-				a.youtubeNode = observedNode(events, "YouTube")
-			}
-			a.mu.Unlock()
-			a.publish()
-			a.wakeAuto()
+		a.readSubscription(ctx, kind, conn)
+		if time.Since(connectedAt) >= time.Minute {
+			failures = 0
 		}
-		close(stop)
-		conn.Close()
+		failures++
 		a.mark(kind, "disconnected")
 		a.health(kind, false, "连接已断开，正在重连")
 	}
 }
+
+func (a *App) readSubscription(ctx context.Context, kind string, conn subscription) {
+	conn.SetReadLimit(8 << 20)
+	stop := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			conn.Close()
+		case <-stop:
+		}
+	}()
+	for ctx.Err() == nil {
+		if kind == "connections" {
+			conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+		}
+		_, data, e := conn.ReadMessage()
+		if e != nil {
+			break
+		}
+		now := time.Now().Unix()
+		var events []Event
+		if kind == "connections" {
+			events, e = snapshot(data, now)
+		} else {
+			v, ok := parseLog(data, randomID(), now)
+			if ok {
+				events = []Event{v}
+			} else {
+				a.mu.Lock()
+				a.unparsed++
+				a.mu.Unlock()
+				a.mark(kind, "unparsed")
+				continue
+			}
+		}
+		if e != nil {
+			a.mark(kind, "unparsed")
+			a.health(kind, true, "部分数据无法解析")
+			if len(events) == 0 {
+				continue
+			}
+		}
+		mark := collectionMark{At: now, Stream: kind, State: "frame", Records: len(events)}
+		if kind == "connections" {
+			a.mu.Lock()
+			open := a.states["logs"].Connected
+			a.mu.Unlock()
+			mark.LogsOpen = &open
+		}
+		if e = a.store.record(mark, events); e != nil {
+			a.health("storage", false, "数据库写入失败")
+			continue
+		}
+		a.health("storage", true, "")
+		a.mu.Lock()
+		a.lastFrame[kind] = now
+		if kind == "connections" {
+			a.googleNode = observedNode(events, "Google")
+			a.youtubeNode = observedNode(events, "YouTube")
+		}
+		a.mu.Unlock()
+		a.publish()
+		a.wakeAuto()
+	}
+	close(stop)
+	conn.Close()
+}
+
 func (a *App) safeTarget(ctx context.Context, domain string) error {
 	if domain == "" || domainName(domain) != domain {
 		return errors.New("只支持已观察到的完整域名")

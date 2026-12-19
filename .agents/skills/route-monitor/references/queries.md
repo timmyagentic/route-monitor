@@ -31,3 +31,5 @@ scripts/monitor.sh evidence --id 'conn:example-id'
 - stream 为 connections 时，来源为约每五秒一次的 Mihomo 快照。短连接可能完全遗漏。node 取内核链首项，可能是 DIRECT 等标签。chain 保留观测顺序及各跳，不证明物理中转或配置意图。route 是标准化出口，OTHER 表示未识别。upload_bytes、download_bytes 是该 ID 观测到的最大累计值。IP 可能是映射地址。网络、端口、嗅探域名、入站名称均取已有元数据。
 - stream 为 logs 时，来源为带实际源地址的 dial 警告或错误，reported_route 为日志中的策略名。禁止把同期其他连接的节点赋给这条错误。reason_fragments 只从原因部分截取允许的诊断短语，不保存完整错误文本，缺失表示没有安全匹配。部分敏感标签替换为 [redacted]。
 - coverage.status 为 unknown 时没有足够覆盖记录。partial 表示观测间隙、连接或写入异常、订阅缺失、未解析帧等。observed 表示窗口有快照且未见上述信号，不承诺全量或网络健康。gap_intervals 包括窗口边界到首末快照、相邻快照超过 10 秒的间隔，最多展示前 100 段，另有总数和截断标志。无快照时无法计算间隔。断开与恢复由时间线给出。安静的警告流没有独立心跳，logs_open 仅表示当时的订阅状态。未解析的警告也可能与连接无关。写入失败在下次成功提交时补记，进程意外终止可能没有结束标记。
+
+从 0.3.1 起，同一订阅连续握手失败时，首次记录 connect_failed，之后至少隔一分钟才再记录，重新连上后重新计数。connected / disconnected 仍按实际连接变化记录。interruptions 是中断相关标记数，不能据此还原重拨总次数。
