@@ -15,17 +15,19 @@
 
 从 https://github.com/timmyagentic/route-monitor/releases/latest 一次确定正式 tag，
 下载同版 ZIP、`.zip.sha256` 和 provenance JSON 到新临时目录，检查 SHA-256 后
-再安全解压。当前正式包为 `RouteMonitor-0.2.0-macOS.zip`；不得把未发布 main
+再安全解压。当前正式包为 `RouteMonitor-0.3.0-macOS.zip`；不得把未发布 main
 编译包当成正式发行版，也不要覆盖用户已有源码目录。
 
 ```sh
-shasum -a 256 -c RouteMonitor-0.2.0-macOS.zip.sha256
+shasum -a 256 -c RouteMonitor-0.3.0-macOS.zip.sha256
 codesign --verify --deep --strict "/absolute/extracted/Route Monitor.app"
 ```
 
 核对 provenance 中的版本、来源提交和包哈希。当前包已做 Apple Developer ID
 签名，尚未公证；系统要求确认时交给用户处理。不得关闭 Gatekeeper、删除
 quarantine 或更改系统安全设置。签名/哈希不匹配时停止并报告。
+
+压缩包中的 `skills/route-monitor` 可供 Agent 只读查询。安装器不会将其复制到全局 Skill 目录。
 
 ## 3. 执行安装
 
