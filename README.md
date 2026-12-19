@@ -213,3 +213,5 @@ route-monitor -data "$HOME/Library/Application Support/RouteMonitor" -quality-re
 每次采样启动一次临时 Mihomo，节点参数经标准输入传递，使用本机回环短时监听。请仅在受信任的单用户环境运行。移除固定出口的原有中转作为基线，每个候选单独连接同一出口。并发比较到 www.cloudflare.com 和 chatgpt.com 的 HTTPS /cdn-cgi/trace，单请求 8 秒，不跟随跳转，不带登录信息。输出累计 TLS 就绪、首字节、总耗时（毫秒，0 表示未观测）、HTTP 状态与出口核验结果。失败阶段仅描述客户端所见，内核提前关闭隧道会显示 transport_error。探测不代表模型推理成功，不更改选择器或触发纠偏。
 
 quality.db 独立保存 90 天，写入时清除更早的线路样本，不操作 history.db。按观测位置、路径、端点指纹、目标分组。指纹只含接口、节点类型、地址和端口。统计仅涵盖已完成采样批次，未运行、休眠、配置或启动失败时缺测；采样命令退出非零需单独检查。Verified 仅计 HTTP 200 且出口匹配。总耗时分位数只用通过核验的样本，P95 至少 20 条、P99 至少 100 条。原始时间戳为 Unix 秒。持续观测可由用户的 launchd 定时执行上述单次命令（建议每五分钟），默认不注册任务。长期数据在本机保留，不对外上传。
+
+可选手动入口 `tools/manual_quality.py` 与 `route-monitor`、`paths.json` 放在同一私有目录，使用系统 Python 3。将脚本链接为 `route-quality` 后，`route-quality menu` 打开菜单，`route-quality report` 离线读取最近 90 天，只有选择 1 或执行 `route-quality test` 才启动一轮。此入口不注册计划，不要求更换现有服务。路径由本地 JSON 指定，不跟随正式内核的订阅切换。

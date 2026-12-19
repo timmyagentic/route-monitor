@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Add a manual path launcher with offline history and no automatic scheduling.
+
 - Add isolated fixed-exit path comparisons and seven-day correction diagnostics. Verify inbound rules and support opt-in router DNS for mixed policies.
 
 - Move official website maintenance and deployment to the shared websites repository.
