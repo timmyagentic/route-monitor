@@ -98,6 +98,12 @@ type collectionMark struct {
 }
 
 func (s *Store) writeMark(tx *sql.Tx, m collectionMark) error {
+	// If both streams stay down there are no frames to drive normal pruning.
+	if m.State == "connect_failed" || m.State == "disconnected" {
+		if _, err := tx.Exec("DELETE FROM collection_marks WHERE ts<?", m.At-7*86400); err != nil {
+			return err
+		}
+	}
 	_, err := tx.Exec("INSERT INTO collection_marks(ts,run,version,stream,state,records,logs_open) VALUES(?,?,?,?,?,?,?)",
 		m.At, s.run, version, m.Stream, m.State, m.Records, m.LogsOpen)
 	return err
