@@ -18,7 +18,10 @@ func (a *App) correctionState() map[string]any {
 	for _, c := range rows {
 		views = append(views, map[string]any{"id": c.ID, "domain": c.Fault.Domain, "source": c.Fault.Source, "network": c.Fault.Network, "port": c.Fault.Port, "route": c.Fault.Route, "state": c.State, "reason": correctionReason(c.Reason), "reasonCode": c.Reason, "decision": c.Decision, "updated": c.Updated, "next": c.Next, "appliedAt": c.AppliedAt, "observedAt": c.ObservedAt, "receipt": c.Receipt, "rollbackReceipt": c.RollbackReceipt, "evidence": c.Evidence, "verification": c.Verification, "verificationAttempts": c.VerificationAttempts})
 	}
-	return map[string]any{"mode": mode, "paused": a.store.correctionPaused(), "cases": views, "dailyProbeLimit": correctionDailyProbes, "dailyChangeLimit": correctionDailyChanges, "confirmDelaySeconds": correctionConfirmDelay, "verificationLimit": correctionVerificationLimit, "rulesConfigured": a.cfg.Correction.RulesURL != ""}
+	h, _ := diagnose(a.store.db, mode, time.Now())
+	entries, logErr := a.store.traces()
+	protected := append(append([]string{}, fixedServices...), a.cfg.Correction.ProtectedSuffixes...)
+	return map[string]any{"health": h, "lastMessage": correctionReason(h.LastReason), "traces": entries, "traceError": logErr != nil, "protected": protected, "controls": a.cfg.Correction.Controls, "routerDNS": a.cfg.Correction.RouterDNS, "mode": mode, "paused": a.store.correctionPaused(), "cases": views, "dailyProbeLimit": correctionDailyProbes, "dailyChangeLimit": correctionDailyChanges, "confirmDelaySeconds": correctionConfirmDelay, "verificationLimit": correctionVerificationLimit, "rulesConfigured": a.cfg.Correction.RulesURL != ""}
 }
 
 func (a *App) correctionLoop(ctx context.Context) {

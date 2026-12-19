@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Guard automatic domain corrections against fixed routes, selector drift and unrelated DNS changes. Show separate collection, probe, publication and verification evidence. Include the existing macOS widget.
+
 - Add a manual path launcher with offline history and no automatic scheduling.
 
 - Add isolated fixed-exit path comparisons and seven-day correction diagnostics. Verify inbound rules and support opt-in router DNS for mixed policies.

@@ -16,19 +16,38 @@ import (
 )
 
 type CorrectionConfig struct {
-	RouterDNS  bool     `json:"routerDNS,omitempty"`
-	Mode       string   `json:"mode"` // off, observe, auto; no browser endpoint enables auto
-	SSHConfig  string   `json:"sshConfig"`
-	SSHHost    string   `json:"sshHost"`
-	BridgePath string   `json:"bridgePath"`
-	RulesURL   string   `json:"rulesURL,omitempty"`
-	Profile    string   `json:"profile,omitempty"`
-	TokenFile  string   `json:"tokenFile,omitempty"`
-	HTTPProxy  string   `json:"httpProxy,omitempty"`
-	Controls   []string `json:"controls"`
+	ProtectedSuffixes []string `json:"protectedSuffixes,omitempty"`
+	RouterDNS         bool     `json:"routerDNS,omitempty"`
+	Mode              string   `json:"mode"` // off, observe, auto; no browser endpoint enables auto
+	SSHConfig         string   `json:"sshConfig"`
+	SSHHost           string   `json:"sshHost"`
+	BridgePath        string   `json:"bridgePath"`
+	RulesURL          string   `json:"rulesURL,omitempty"`
+	Profile           string   `json:"profile,omitempty"`
+	TokenFile         string   `json:"tokenFile,omitempty"`
+	HTTPProxy         string   `json:"httpProxy,omitempty"`
+	Controls          []string `json:"controls"`
 }
 
+var fixedServices = []string{"openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com", "claude.ai", "claude.com", "anthropic.com"}
+
+func (c CorrectionConfig) protected(domain string) bool {
+	domain = strings.ToLower(strings.TrimSuffix(domain, "."))
+	for _, list := range [][]string{fixedServices, c.ProtectedSuffixes} {
+		for _, suffix := range list {
+			if domain == suffix || strings.HasSuffix(domain, "."+suffix) {
+				return true
+			}
+		}
+	}
+	return false
+}
 func (c CorrectionConfig) validate() error {
+	for _, suffix := range c.ProtectedSuffixes {
+		if !routebridge.ValidDomain(suffix) {
+			return errors.New("固定出口保护需填写小写域名，自动覆盖子域名")
+		}
+	}
 	if c.Mode == "" || c.Mode == "off" {
 		return nil
 	}
@@ -186,6 +205,8 @@ type RuleClient interface {
 
 func (s *Store) initCorrection() error {
 	_, e := s.db.Exec(`CREATE TABLE IF NOT EXISTS event_transport(id TEXT PRIMARY KEY,network TEXT NOT NULL,port INTEGER NOT NULL,node TEXT NOT NULL,download INTEGER NOT NULL,seen INTEGER NOT NULL,started INTEGER NOT NULL DEFAULT 0);
+ CREATE TABLE IF NOT EXISTS probe_log(id TEXT PRIMARY KEY,domain TEXT NOT NULL,origin TEXT NOT NULL,started INTEGER NOT NULL,stage TEXT NOT NULL,reason TEXT DEFAULT '',samples INTEGER DEFAULT 0,responses INTEGER DEFAULT 0);
+ CREATE INDEX IF NOT EXISTS probe_log_time ON probe_log(started);
  CREATE TABLE IF NOT EXISTS correction_cases(domain TEXT PRIMARY KEY,id TEXT NOT NULL,state TEXT NOT NULL,next_at INTEGER NOT NULL,updated INTEGER NOT NULL,body TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS correction_due ON correction_cases(next_at);
  CREATE TABLE IF NOT EXISTS correction_history(id INTEGER PRIMARY KEY,case_id TEXT NOT NULL,ts INTEGER NOT NULL,state TEXT NOT NULL,reason TEXT NOT NULL,body TEXT NOT NULL);

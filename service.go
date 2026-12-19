@@ -73,20 +73,29 @@ func (l *serviceLog) Write(p []byte) (int, error) {
 func (l *serviceLog) Close() error { l.mu.Lock(); defer l.mu.Unlock(); return l.file.Close() }
 
 // The installer can verify collection without knowing the user's page password.
-// Only local callers receive a boolean status, never configuration or history.
+// Only local callers receive aggregate health, without domains or credentials.
 func (a *App) serviceHealth(w http.ResponseWriter, r *http.Request) {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil || !net.ParseIP(host).IsLoopback() {
+	if !loopbackCaller(r) {
 		http.NotFound(w, r)
 		return
 	}
-	a.mu.Lock()
-	ok := a.states["connections"].Connected && a.states["logs"].Connected && a.states["storage"].Connected && time.Now().Unix()-a.lastFrame["connections"] <= 30
-	a.mu.Unlock()
+	ok := a.collectionHealthy(time.Now())
 	w.Header().Set("Content-Type", "application/json")
 	if !ok {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}
 	h, _ := diagnose(a.store.db, a.cfg.Correction.Mode, time.Now())
 	json.NewEncoder(w).Encode(map[string]any{"ok": ok, "correction": h})
+}
+
+func loopbackCaller(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	return err == nil && net.ParseIP(host).IsLoopback()
+}
+
+func (a *App) collectionHealthy(now time.Time) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.states["connections"].Connected && a.states["logs"].Connected &&
+		a.states["storage"].Connected && now.Unix()-a.lastFrame["connections"] <= 30
 }

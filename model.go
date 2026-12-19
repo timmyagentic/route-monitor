@@ -155,6 +155,9 @@ func (s *Store) put(events []Event) error {
 		if _, e = tx.Exec(`DELETE FROM events WHERE ts<?`, now-7*86400); e != nil {
 			return e
 		}
+		if _, e = tx.Exec(`DELETE FROM probe_log WHERE started<?`, now-7*86400); e != nil {
+			return e
+		}
 		if _, e = tx.Exec(`DELETE FROM probes WHERE ts<?`, now-7*86400); e != nil {
 			return e
 		}

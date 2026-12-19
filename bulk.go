@@ -32,7 +32,7 @@ func (s *Store) initBulk() error {
 const completedProbeSQL = `EXISTS(SELECT 1 FROM probe_batches b WHERE b.domain=e.domain AND b.state='completed') OR EXISTS(SELECT 1 FROM probes p LEFT JOIN probe_batches b ON b.batch=p.batch WHERE p.domain=e.domain GROUP BY p.batch HAVING COUNT(*)=3*COALESCE(MAX(b.samples),3) AND SUM(p.route='DIRECT')=COALESCE(MAX(b.samples),3) AND SUM(p.route='JP')=COALESCE(MAX(b.samples),3) AND SUM(p.route='HK')=COALESCE(MAX(b.samples),3) AND (MAX(b.state) IS NULL OR MAX(b.state)='completed'))`
 
 func (s *Store) recoverBulk() error {
-	_, e := s.db.Exec(`UPDATE probe_batches SET state='interrupted' WHERE state='running';UPDATE bulk_items SET state='pending' WHERE state='running'`)
+	_, e := s.db.Exec(`UPDATE probe_log SET stage='interrupted' WHERE stage='running';UPDATE probe_batches SET state='interrupted' WHERE state='running';UPDATE bulk_items SET state='pending' WHERE state='running'`)
 	return e
 }
 func (s *Store) createBulk() (string, error) {
@@ -145,7 +145,7 @@ func (a *App) runBulk(ctx context.Context, id string) {
 				state = "skipped"
 				reason = e.Error()
 				a.releaseProbe()
-			} else if e = a.runProbe(ctx, domain, nodes); e != nil {
+			} else if e = a.runProbe(ctx, domain, nodes, "bulk"); e != nil {
 				state = "failed"
 				reason = e.Error()
 			}

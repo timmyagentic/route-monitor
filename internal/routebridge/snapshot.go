@@ -137,6 +137,13 @@ func (b Bridge) load(ctx context.Context) (map[string]any, map[string]any, *Snap
 		return nil, nil, nil, err
 	}
 	s := &Snapshot{RawRulesHash: Hash(rawRules), RawRules: rawRules, RawNonRulesHash: Hash(nonRules(raw)), RuntimeRules: runtimeRules, LocalRules: local, Nodes: map[string]string{"DIRECT": "DIRECT"}, NodeHashes: map[string]string{"DIRECT": "DIRECT"}, DeviceRules: map[string][]string{}}
+	selections := map[string]string{}
+	for name, p := range proxies.Proxies {
+		if p.Type == "Selector" {
+			selections[name] = p.Now
+		}
+	}
+	s.SelectorHash = Hash(selections)
 	configs := map[string]any{}
 	items, _ := runtime["proxies"].([]any)
 	for _, item := range items {
@@ -207,7 +214,7 @@ func (b Bridge) load(ctx context.Context) (map[string]any, map[string]any, *Snap
 	if e != nil && !os.IsNotExist(e) {
 		return nil, nil, nil, errors.New("source_fingerprint_failed")
 	}
-	s.ID = Hash(map[string]any{"runtime": runtime, "raw": raw, "local": local, "nodes": s.NodeHashes, "coreRules": actual, "coreSettings": settingsHash, "coreVersion": version.Version, "files": files, "metadata": metadataHash})
+	s.ID = Hash(map[string]any{"runtime": runtime, "raw": raw, "local": local, "selectors": s.SelectorHash, "nodes": s.NodeHashes, "coreRules": actual, "coreSettings": settingsHash, "coreVersion": version.Version, "files": files, "metadata": metadataHash})
 	return runtime, raw, s, nil
 }
 

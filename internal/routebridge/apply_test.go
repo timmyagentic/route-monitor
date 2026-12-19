@@ -22,15 +22,16 @@ import (
 )
 
 type routerFixture struct {
-	bridge       Bridge
-	mu           sync.Mutex
-	cfg          map[string]any
-	actual       []coreRule
-	puts         int
-	failFirst    bool
-	foreignWrite bool
-	captured     *applyJournal
-	backups      map[string][]byte
+	bridge         Bridge
+	mu             sync.Mutex
+	cfg            map[string]any
+	actual         []coreRule
+	puts           int
+	failFirst      bool
+	foreignWrite   bool
+	extraSelection string
+	captured       *applyJournal
+	backups        map[string][]byte
 }
 
 func (f *routerFixture) putFile(t *testing.T, path string, data []byte) {
@@ -66,7 +67,7 @@ func fixtureRouter(t *testing.T) *routerFixture {
 		case "/version":
 			json.NewEncoder(w).Encode(map[string]string{"version": "v1.19.32"})
 		case "/proxies":
-			json.NewEncoder(w).Encode(map[string]any{"proxies": map[string]any{"JP": map[string]string{"type": "Selector", "now": "jp"}, "HK": map[string]string{"type": "Selector", "now": "hk"}, "jp": map[string]string{"type": "Trojan"}, "hk": map[string]string{"type": "Trojan"}}})
+			json.NewEncoder(w).Encode(map[string]any{"proxies": map[string]any{"Other": map[string]string{"type": "Selector", "now": f.extraSelection}, "JP": map[string]string{"type": "Selector", "now": "jp"}, "HK": map[string]string{"type": "Selector", "now": "hk"}, "jp": map[string]string{"type": "Trojan"}, "hk": map[string]string{"type": "Trojan"}}})
 		case "/rules":
 			json.NewEncoder(w).Encode(map[string]any{"rules": f.actual})
 		case "/configs":
@@ -325,5 +326,52 @@ func TestRealCoreReloadAndRollback(t *testing.T) {
 	}
 	if !reflect.DeepEqual(out.Snapshot.RuntimeRules, []string{"MATCH,DIRECT"}) {
 		t.Fatal("rollback rules", out.Snapshot.RuntimeRules)
+	}
+}
+
+func TestMixedDNSMirrorIsScopedToOneRule(t *testing.T) {
+	base := map[string]any{"rules": []any{"MATCH,DIRECT"}, "rule-providers": map[string]any{"sc-proxy-domains": map[string]any{"type": "inline", "behavior": "domain", "payload": []any{"a.example", "z.example"}}}}
+	next := map[string]any{"rules": []any{"DOMAIN,m.example,Router-Device-Egress", "MATCH,DIRECT"}, "rule-providers": map[string]any{"sc-proxy-domains": map[string]any{"type": "inline", "behavior": "domain", "payload": []any{"a.example", "m.example", "z.example"}}}}
+	if !sameSettings(base, next, "m.example", "PROXY") || !sameSettings(next, base, "m.example", "REMOVE") {
+		t.Fatal("expected mirror change rejected")
+	}
+	for _, action := range []string{"DIRECT", "REMOVE"} {
+		if sameSettings(base, next, "m.example", action) {
+			t.Fatal("wrong direction accepted")
+		}
+	}
+	next["dns"] = "modified"
+	if sameSettings(base, next, "m.example", "PROXY") {
+		t.Fatal("DNS override accepted")
+	}
+	delete(next, "dns")
+	next["rule-providers"].(map[string]any)["sc-proxy-domains"].(map[string]any)["payload"] = []any{"a.example", "other.example", "z.example"}
+	if sameSettings(base, next, "m.example", "PROXY") {
+		t.Fatal("unrelated change accepted")
+	}
+}
+func TestGeneratedRuleCannotReorderOrChooseNode(t *testing.T) {
+	for _, line := range []string{"DOMAIN,new.example,JP", "DOMAIN,other.example,Router-Device-Egress", "DOMAIN,new.example,DIRECT", "DOMAIN,new.example,Router-Device-Egress"} {
+		f := fixtureRouter(t)
+		r := f.request(t)
+		f.cfg["rules"] = []string{line, "MATCH,DIRECT"}
+		if line == "DOMAIN,new.example,Router-Device-Egress" {
+			f.cfg["rules"] = []string{line}
+		}
+		f.yamlFile(t, filepath.Join(f.bridge.Root, "candidate.yaml"), f.cfg)
+		if _, err := f.bridge.Apply(context.Background(), r); err == nil || f.puts != 0 {
+			t.Fatal("unsafe candidate", line)
+		}
+	}
+}
+
+func TestNonTargetSelectorDriftInvalidatesPreparation(t *testing.T) {
+	f := fixtureRouter(t)
+	req := f.request(t)
+	f.mu.Lock()
+	f.extraSelection = "changed"
+	f.mu.Unlock()
+	if _, err := f.bridge.Apply(context.Background(), req); err == nil || err.Error() != "snapshot_changed" || f.puts != 0 {
+		t.Fatal(err, f.puts)
 	}
 }

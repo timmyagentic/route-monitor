@@ -215,3 +215,11 @@ route-monitor -data "$HOME/Library/Application Support/RouteMonitor" -quality-re
 quality.db 独立保存 90 天，写入时清除更早的线路样本，不操作 history.db。按观测位置、路径、端点指纹、目标分组。指纹只含接口、节点类型、地址和端口。统计仅涵盖已完成采样批次，未运行、休眠、配置或启动失败时缺测；采样命令退出非零需单独检查。Verified 仅计 HTTP 200 且出口匹配。总耗时分位数只用通过核验的样本，P95 至少 20 条、P99 至少 100 条。原始时间戳为 Unix 秒。持续观测可由用户的 launchd 定时执行上述单次命令（建议每五分钟），默认不注册任务。长期数据在本机保留，不对外上传。
 
 可选手动入口 `tools/manual_quality.py` 与 `route-monitor`、`paths.json` 放在同一私有目录，使用系统 Python 3。将脚本链接为 `route-quality` 后，`route-quality menu` 打开菜单，`route-quality report` 离线读取最近 90 天，只有选择 1 或执行 `route-quality test` 才启动一轮。此入口不注册计划，不要求更换现有服务。路径由本地 JSON 指定，不跟随正式内核的订阅切换。
+
+### 固定出口与触发审计（本地候选）
+
+自动纠偏保留 DIRECT 与 Proxies 两个方向。固定域名默认覆盖 openai.com、chatgpt.com、oaistatic.com、oaiusercontent.com、claude.ai、claude.com、anthropic.com 及子域名。可用 `correction.protectedSuffixes` 追加小写域名数组，按标签边界匹配，不含通配符。命中后不启动新的纠偏探测，尚未发送的变更停止，已经发送的事务需要检查回执。既有人工规则仍优先，原订阅中指定具体出口的 DOMAIN、DOMAIN-SUFFIX、DOMAIN-KEYWORD 规则还会在桥接预检时阻止覆盖。用户手动参考复测独立，不改规则。
+
+发布前重新读取路由器快照，所有手动选择组都参与快照及加载后一致性检查。只接受一条目标 DOMAIN 规则的新增或撤销，保留其他规则顺序与节点、中转和设备策略。混合 DNS 生成器可同步在 sc-proxy-domains 的有序列表里增删同一域名。不会请求代理选择接口。热加载取决于内核保留选择，回读异常会停止并尝试回退；用户同时改变配置时仍需要人工检查。
+
+近七天探测记录保存触发类型、时间、域名、响应样本数及错误阶段，页面显示最新 50 项。桥接检查失败未向目标发起本轮请求。探测中断时实际请求量可能未知。历史版本没有阶段记录，不能用错误数推算实际请求量。旧版规则不一致导致待处理的未发送记录须在十分钟后出现新故障才可重试。启用混合 DNS 需要配套桥接和显式 routerDNS 设置，单独替换 Mac 程序不能修复路由器。浏览器只能暂停或继续，不能打开自动发布。独立线路观测仍仅由用户手动运行。

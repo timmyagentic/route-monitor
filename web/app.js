@@ -56,13 +56,13 @@ $('loginForm').onsubmit=async e=>{e.preventDefault();const btn=e.target.querySel
 $('logout').onclick=async()=>{try{await api('/api/logout',{});}finally{showLogin();}};
 $('handlingView').onchange=()=>{if($('handlingView').value!=='active')$('onlyIssues').checked=false;if($('detail').open)$('detail').close();refresh();};
 $('search').oninput=()=>state&&render();$('onlyIssues').onchange=()=>state&&render();$('closeDetail').onclick=()=>{$('detail').close();selected=null;};$('detail').addEventListener('close',()=>{selected=null;});
-$('probe').onclick=async()=>{$('probe').disabled=true;try{await api('/api/probe',{domain:selected});$('probeMessage').textContent='参考复测已开始。此按钮只收集参考结果，不直接触发规则发布。';await refresh();}catch(e){$('probeMessage').textContent=e.message;$('probe').disabled=false;}};
+$('probe').onclick=async()=>{if(!confirm('从路由器向 '+selected+' 发起直连、JP 和 HK 各 2 次参考复测。会更新测速历史，不改规则或选择器。继续吗？'))return;$('probe').disabled=true;try{await api('/api/probe',{domain:selected});$('probeMessage').textContent='参考复测已开始。此按钮只收集参考结果，不直接触发规则发布。';await refresh();}catch(e){$('probeMessage').textContent=e.message;$('probe').disabled=false;}};
 const correctionLabels={queued:'等待初测',probing:'正在取证',confirming:'等待分时确认',planning:'发布前校验',suggested:'建议已就绪',prepared:'等待继续',publishing:'确认发布结果',applying:'路由器加载中',verifying:'待完成复验',watching:'等待真实流量',confirmed:'链路已确认',rollback:'正在撤回',rolled_back:'已撤回',blocked:'受保护',inconclusive:'证据不足',resolved:'本轮结束',attention:'需要处理'};
 function renderCorrection(){
  const c=state.correction||{mode:'off',cases:[]};const active=c.mode!=='off';
  $('modeBadge').textContent=c.mode==='auto'?(c.paused?'已暂停新增调整':'自动纠偏'):c.mode==='observe'?'观察决策 · 不发布':'只观察 · 不改规则';
  $('correctionMode').textContent=c.error||(c.mode==='auto'?'自动模式：证据、发布、加载与复验分别跟踪。':c.mode==='observe'?'观察模式：持续复测并生成建议，尚未开启规则发布。':'持续纠偏尚未配置。现有采集与参考复测继续运行。');
- $('correctionScope').textContent=active?'10 分钟内同一设备、协议和端口出现 2 次新错误后取证；确认间隔 '+c.confirmDelaySeconds+' 秒，不同域名串行取证。每日最多 '+c.dailyProbeLimit+' 轮普通探测、'+c.dailyChangeLimit+' 次新增调整；已应用规则的复验独立计数，上限 '+c.verificationLimit+' 次。暂停新增调整后，已开始发送的调整仍会完成应用、验证或撤回。':'需配置路由器探测程序和规则服务后启用；启用自动模式需要在本机明确设置。';
+ renderProbeHealth(c,active);
  $('correctionPause').hidden=!active;$('correctionPause').textContent=c.paused?'继续新增调整':'暂停新增调整';
  $('correctionCases').replaceChildren();const cases=c.cases||[];$('correctionEmpty').hidden=cases.length>0;
  for(const item of cases.slice(0,12)){
@@ -71,7 +71,7 @@ function renderCorrection(){
   card.append(head,node('p',direction,'correction-direction'),node('p',item.reason),node('small',item.source+' · '+(item.network||'未知协议').toUpperCase()+':'+item.port+' · '+fmt(item.updated)));
   if(item.next>0)card.append(node('small','下次处理：'+fmt(item.next)));
   if(item.appliedAt)card.append(node('small','自动复验：'+(item.verificationAttempts||0)+'/'+c.verificationLimit+' 次'));
-  const button=node('button','查看证据');button.setAttribute('aria-label','查看纠偏证据 '+item.domain);button.onclick=()=>{selectedCorrection=item.id;$('correctionDetail').showModal();renderCorrectionDetail(item);};card.append(button);if(active&&['attention','blocked','inconclusive','suggested'].includes(item.state)){const retry=node('button','重新核对');retry.onclick=async()=>{retry.disabled=true;try{await api('/api/correction/retry',{domain:item.domain,id:item.id});await refresh();}catch(e){$('notice').textContent=e.message;retry.disabled=false;}};card.append(retry);}$('correctionCases').append(card);
+  const button=node('button','查看证据');button.setAttribute('aria-label','查看纠偏证据 '+item.domain);button.onclick=()=>{selectedCorrection=item.id;$('correctionDetail').showModal();renderCorrectionDetail(item);};card.append(button);if(active&&item.reasonCode!=='fixed_exit'&&['attention','blocked','inconclusive','suggested'].includes(item.state)){const retry=node('button','重新核对');retry.onclick=async()=>{if(!confirm('继续核对 '+item.domain+'？可能重新进行三路探测。在自动模式下，证据充分时会更新域名规则，保留当前节点。'))return;retry.disabled=true;try{await api('/api/correction/retry',{domain:item.domain,id:item.id});await refresh();}catch(e){$('notice').textContent=e.message;retry.disabled=false;}};card.append(retry);}$('correctionCases').append(card);
  }
  if(selectedCorrection&&$('correctionDetail').open){const item=cases.find(x=>x.id===selectedCorrection);if(item)renderCorrectionDetail(item);}
 }
@@ -95,3 +95,31 @@ function renderCorrectionDetail(item){
 $('correctionPause').onclick=async()=>{const b=$('correctionPause');b.disabled=true;try{await api('/api/correction/pause',{paused:!state.correction.paused});await refresh();}catch(e){$('notice').textContent=e.message;}finally{b.disabled=false;}};
 $('closeCorrection').onclick=()=>$('correctionDetail').close();$('correctionDetail').addEventListener('close',()=>{selectedCorrection=null;});
 refresh();
+
+function renderProbeHealth(c,active){
+ const h=c.health||{},health=$('runHealth');
+ health.replaceChildren();
+ const add=(label,value)=>{const el=node('div','');el.append(node('small',label),node('strong',value));health.append(el);};
+ const known=h.discovery&&h.discovery!=='unknown';
+ add('普通探测 · 近 7 天',known?h.completed7d+' 完成 / '+h.failed7d+' 失败':'记录不可用');
+ add('新增发布尝试',known?h.publicationAttempts7d+' 次':'—');
+ add('应用记录',known?h.applied7d+' 次':'—');
+ add('通过复验',known?h.verified7d+' 次':'—');
+ const reason=$('runReason');
+ reason.hidden=known&&h.discovery!=='failed'&&!h.failed7d;
+ reason.textContent=known?'近 7 天有 '+h.failed7d+' 次探测流程失败，不能据此判定目标不可达。'+(h.lastReason?'最近纠偏记录 · '+c.lastMessage:''):'纠偏数据读取失败，请检查本地记录。';
+ $('correctionScope').textContent=active?
+  '同一设备、域名、出口的 TCP 443 在 10 分钟内有至少 2 次同类错误，才进入初测。每轮直连、JP、HK 各测目标 2 次和两个对照站各 1 次，最多 12 次 HEAD。对照站为 '+(c.controls||[]).join('、')+'。'+(c.routerDNS?'沿用路由器解析。':'每路单独解析。')+'确认至少间隔 '+c.confirmDelaySeconds+' 秒。每天最多 '+c.dailyProbeLimit+' 轮普通探测和 '+c.dailyChangeLimit+' 次新增调整。已应用规则另计，自动复验最多 '+c.verificationLimit+' 次。暂停后已发送的事务仍会继续。':'持续纠偏关闭。旧版参考复测按已有错误触发。';
+ $('protectedRoutes').textContent='固定出口保护覆盖以下域名及其子域名，自动纠偏不修改节点或中转关系。'+(c.protected||[]).join('、');
+ const list=$('probeLog'),rows=c.traces||[];
+ list.replaceChildren();
+ $('traceSummary').textContent=c.traceError?'探测记录不可用':'最近探测记录 · 近 7 天最多 50 条（'+rows.length+'）';
+ const sources={discovery:'错误初测',confirmation:'分时确认',verification:'规则复验',retry:'失败重试',manual:'手动复测',bulk:'批量复测',legacy:'旧版复测'};
+ const stages={inspect:'前置检查失败，未请求目标',probe:'探测中断',failed:'参考复测未完成',running:'进行中',interrupted:'已中断'};
+ for(const r of rows){
+  const el=node('div','', 'probe-row');
+  const summary=r.stage==='completed'?r.responses+' / '+r.samples+' 份样本收到响应':stages[r.stage]||r.stage;
+  el.append(node('small',fmt(r.started)),node('b',sources[r.trigger]||r.trigger),node('span',r.domain),node('span',summary+(r.reason?' · '+r.reason:'')));
+  list.append(el);
+ }
+}

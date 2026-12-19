@@ -32,6 +32,7 @@ type Request struct {
 }
 
 type Snapshot struct {
+	SelectorHash    string              `json:"selectorHash,omitempty"`
 	ID              string              `json:"id"`
 	RawRulesHash    string              `json:"rawRulesHash"`
 	RawRules        []string            `json:"rawRules"`

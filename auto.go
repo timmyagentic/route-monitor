@@ -184,7 +184,7 @@ func (a *App) executeAuto(ctx context.Context, domain string) {
 		state = "skipped"
 		reason = e.Error()
 		a.releaseProbe()
-	} else if e = a.runProbe(ctx, domain, nodes); e != nil {
+	} else if e = a.runProbe(ctx, domain, nodes, "legacy"); e != nil {
 		state = "failed"
 		reason = e.Error()
 	}

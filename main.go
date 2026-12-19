@@ -226,6 +226,7 @@ func fail(w http.ResponseWriter, status int, message string) {
 func (a *App) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", a.serviceHealth)
+	mux.HandleFunc("GET /widget/status", a.widgetStatus)
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" && r.URL.Path != "/app.js" && r.URL.Path != "/style.css" {
 			http.NotFound(w, r)
@@ -453,7 +454,7 @@ func (a *App) handler() http.Handler {
 			fail(w, 400, e.Error())
 			return
 		}
-		go a.runProbe(a.ctx, input.Domain, nodes)
+		go a.runProbe(a.ctx, input.Domain, nodes, "manual")
 		a.publish()
 		reply(w, map[string]any{"ok": true, "nodes": nodes})
 	})

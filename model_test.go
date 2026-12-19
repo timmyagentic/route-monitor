@@ -181,7 +181,7 @@ func TestRouterRequestsNeverChangeSelection(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	a.runProbe(context.Background(), "example.com", nodes)
+	a.runProbe(context.Background(), "example.com", nodes, "manual")
 	ps, e := a.store.probes("example.com")
 	if e != nil || len(ps) != 6 {
 		t.Fatal(len(ps), e)

@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -208,24 +209,31 @@ func publicIP(ip net.IP) bool {
 }
 
 type proxyInfo struct {
-	Type string `json:"type"`
-	Now  string `json:"now"`
+	Type string   `json:"type"`
+	Now  string   `json:"now"`
+	All  []string `json:"all"`
 }
 
-func (a *App) nodes(ctx context.Context) (map[string]string, error) {
+func (r *Router) proxies(ctx context.Context) (map[string]proxyInfo, int, error) {
 	var p struct {
 		Proxies map[string]proxyInfo `json:"proxies"`
 	}
-	if _, e := a.router.get(ctx, "/proxies", &p); e != nil {
+	status, err := r.get(ctx, "/proxies", &p)
+	return p.Proxies, status, err
+}
+
+func (a *App) nodes(ctx context.Context) (map[string]string, error) {
+	proxies, _, e := a.router.proxies(ctx)
+	if e != nil {
 		return nil, e
 	}
 	out := map[string]string{"DIRECT": "DIRECT"}
 	for _, route := range []string{"JP", "HK"} {
-		v, ok := p.Proxies[route]
+		v, ok := proxies[route]
 		if !ok || v.Type != "Selector" || v.Now == "" {
 			return nil, fmt.Errorf("%s 必须是手动选择组", route)
 		}
-		node, ok := p.Proxies[v.Now]
+		node, ok := proxies[v.Now]
 		if !ok || node.Now != "" || node.Type == "Direct" || node.Type == "Reject" || node.Type == "Selector" || node.Type == "URLTest" || node.Type == "Fallback" || node.Type == "LoadBalance" {
 			return nil, fmt.Errorf("%s 当前不是可独立测试的代理节点", route)
 		}
@@ -233,9 +241,13 @@ func (a *App) nodes(ctx context.Context) (map[string]string, error) {
 	}
 	return out, nil
 }
-func (a *App) runProbe(ctx context.Context, domain string, nodes map[string]string) (err error) {
+func (a *App) runProbe(ctx context.Context, domain string, nodes map[string]string, origin string) (err error) {
 	defer a.releaseProbe()
 	batch := randomID()
+	if err = a.store.startTrace(batch, domain, origin, time.Now().Unix()); err != nil {
+		return err
+	}
+	var samples, responses atomic.Int32
 	if _, err = a.store.db.Exec(`INSERT INTO probe_batches(batch,domain,samples,state,started) VALUES(?,?,?,'running',?)`, batch, domain, probeSamples, time.Now().Unix()); err != nil {
 		return err
 	}
@@ -248,6 +260,9 @@ func (a *App) runProbe(ctx context.Context, domain string, nodes map[string]stri
 			state = "interrupted"
 		}
 		_, e := a.store.db.Exec(`UPDATE probe_batches SET state=?,finished=? WHERE batch=?`, state, time.Now().Unix(), batch)
+		if logErr := a.store.endTrace(batch, state, "", int(samples.Load()), int(responses.Load())); e == nil {
+			e = logErr
+		}
 		if err == nil {
 			err = e
 		}
@@ -269,7 +284,9 @@ func (a *App) runProbe(ctx context.Context, domain string, nodes map[string]stri
 				}
 				path := "/proxies/" + url.PathEscape(p.Node) + "/delay?timeout=" + strconv.Itoa(7000) + "&url=" + url.QueryEscape("https://"+domain+"/")
 				status, e := a.router.get(ctx, path, &result)
+				samples.Add(1)
 				if e == nil && result.Delay > 0 {
+					responses.Add(1)
 					p.Status = "reachable"
 					p.Delay = result.Delay
 				} else if status != 503 && status != 504 {

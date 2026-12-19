@@ -241,3 +241,17 @@ func TestPolicyDNSPinsOnlyValidatedAnswers(t *testing.T) {
 		t.Fatal("copied policies into child")
 	}
 }
+
+func TestPinnedTarget(t *testing.T) {
+	rules := []string{"DOMAIN-SUFFIX,example.org,Fixed", "DOMAIN,one.example,JP", "DOMAIN-KEYWORD,keyword,Fixed", "DOMAIN-SUFFIX,other.org,Proxies"}
+	for _, domain := range []string{"api.example.org", "example.org", "one.example", "keyword.org"} {
+		if !pinnedTarget(rules, domain) {
+			t.Fatal(domain)
+		}
+	}
+	for _, domain := range []string{"other.org", "otherexample.org", "sub.one.example"} {
+		if pinnedTarget(rules, domain) {
+			t.Fatal(domain)
+		}
+	}
+}

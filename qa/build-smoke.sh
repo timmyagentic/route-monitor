@@ -14,4 +14,12 @@ done
 lipo -create "$smoke_dir/monitor-arm64" "$smoke_dir/monitor-amd64" -output "$smoke_dir/route-monitor"
 lipo "$smoke_dir/route-monitor" -verify_arch arm64 x86_64
 plutil -lint Info.plist
-echo 'Unsigned universal app binary and both Linux bridge builds passed.'
+widget_app="$smoke_dir/Route Monitor.app"
+version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' Info.plist)"
+CODESIGN_IDENTITY= macos-widget/build.sh "$widget_app" "$version"
+widget="$widget_app/Contents/PlugIns/RouteMonitorWidget.appex"
+plutil -lint "$widget/Contents/Info.plist" macos-widget/Widget.entitlements
+lipo "$widget/Contents/MacOS/RouteMonitorWidget" -verify_arch arm64 x86_64
+symbols="$(xcrun nm -arch arm64 "$widget/Contents/MacOS/RouteMonitorWidget")"
+grep -q ' U _NSExtensionMain$' <<< "$symbols"
+echo 'Unsigned universal app and WidgetKit extension, and both Linux bridge builds passed.'

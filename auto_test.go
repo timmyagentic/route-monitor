@@ -318,7 +318,7 @@ func TestAutoPreflightAndExecution(t *testing.T) {
 			claim(t, a.store, now.Add(4*time.Minute), "")
 			if mode == "complete" { // A later manual round remains independent of the once-only ledger.
 				before, _ := a.store.autoStatus(now)
-				a.runProbe(context.Background(), "example.com", map[string]string{"DIRECT": "DIRECT", "JP": "jp", "HK": "hk"})
+				a.runProbe(context.Background(), "example.com", map[string]string{"DIRECT": "DIRECT", "JP": "jp", "HK": "hk"}, "manual")
 				after, _ := a.store.autoStatus(now)
 				ps, _ := a.store.probes("example.com")
 				if before != after || len(ps) != 12 {

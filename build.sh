@@ -14,8 +14,9 @@ cp LICENSE build/RouteMonitor/LICENSE
 VERSION="$(sed -n 's/^var version = "\(.*\)"$/\1/p' main.go)"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" "$APP/Contents/Info.plist"
+macos-widget/build.sh "$PWD/$APP" "$VERSION"
 codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$APP"
-codesign --verify --strict "$APP"
+codesign --verify --deep --strict "$APP"
 mkdir -p build/RouteMonitor/router
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags='-s -w' -o build/RouteMonitor/router/route-bridge-linux-arm64 ./cmd/route-bridge
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o build/RouteMonitor/router/route-bridge-linux-amd64 ./cmd/route-bridge
