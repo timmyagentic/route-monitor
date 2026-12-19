@@ -1,7 +1,7 @@
 package main
 
 import (
-	"fmt"
+	"encoding/json"
 	"net"
 	"net/http"
 	"os"
@@ -87,5 +87,6 @@ func (a *App) serviceHealth(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}
-	fmt.Fprintf(w, "{\"ok\":%t}\n", ok)
+	h, _ := diagnose(a.store.db, a.cfg.Correction.Mode, time.Now())
+	json.NewEncoder(w).Encode(map[string]any{"ok": ok, "correction": h})
 }

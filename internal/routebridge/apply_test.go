@@ -246,11 +246,11 @@ func TestInterruptedApplyRecoversBeforeRequiringFileRuntimeAgreement(t *testing.
 func TestDNSOverridesAreNotSentToPublicProbeResolvers(t *testing.T) {
 	c := map[string]any{"hosts": map[string]any{"internal.example": "10.0.0.1"}, "dns": map[string]any{"nameserver-policy": map[string]any{"*": "127.0.0.1", "+.lan": "127.0.0.1", "miwifi.com": "127.0.0.1"}}}
 	for _, d := range []string{"internal.example", "miwifi.com", "device.lan"} {
-		if !explicitDNSPolicy(c, d) {
+		if !protectedDNS(c, d, false) {
 			t.Fatal(d)
 		}
 	}
-	if explicitDNSPolicy(c, "public.example") {
+	if protectedDNS(c, "public.example", false) {
 		t.Fatal("single-label wildcard matched a public domain")
 	}
 }

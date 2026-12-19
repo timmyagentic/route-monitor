@@ -16,6 +16,7 @@ import (
 )
 
 type CorrectionConfig struct {
+	RouterDNS  bool     `json:"routerDNS,omitempty"`
 	Mode       string   `json:"mode"` // off, observe, auto; no browser endpoint enables auto
 	SSHConfig  string   `json:"sshConfig"`
 	SSHHost    string   `json:"sshHost"`

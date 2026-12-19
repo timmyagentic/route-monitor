@@ -553,7 +553,28 @@ func main() {
 	check := flag.Bool("check", false, "验证路由器连接")
 	agent := flag.Bool("install-agent", false, "生成登录启动项")
 	service := flag.Bool("service", false, "后台运行并记录有限的生命周期日志")
+	diagnostics := flag.Bool("diagnose", false, "只读输出最近七天的纠偏诊断 JSON")
+	quality := flag.String("quality", "", "从指定 JSON 读取线路并隔离采样一次")
+	report := flag.Duration("quality-report", 0, "只读汇总已记录的线路，例如 24h")
 	flag.Parse()
+	if *quality != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		defer cancel()
+		if err := qualityOnce(ctx, *quality, *dir); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if *report != 0 {
+		result, err := qualitySummary(*dir, *report)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err = json.NewEncoder(os.Stdout).Encode(result); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if *service {
 		writer, err := openServiceLog(*dir)
 		if err != nil {
@@ -584,6 +605,12 @@ func main() {
 	var cfg Config
 	if json.Unmarshal(data, &cfg) != nil {
 		log.Fatal("配置文件格式错误")
+	}
+	if *diagnostics {
+		if err := diagnosticsCLI(*dir, cfg.Correction.Mode); err != nil {
+			log.Fatal(err)
+		}
+		return
 	}
 	if e = configValid(cfg); e != nil {
 		log.Fatal(e)

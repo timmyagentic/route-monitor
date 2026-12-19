@@ -141,7 +141,7 @@ func (e *correctionEngine) runProbe(ctx context.Context, c *Correction) (*Eviden
 		}
 		return nil, correctionError{errorCode(err, "bridge_unavailable")}
 	}
-	result, err := e.bridge.Call(ctx, routebridge.Request{Operation: "probe", ID: id, Domain: c.Fault.Domain, Port: 443, Controls: e.config.Controls, ExpectedSnapshot: snapshot.Snapshot.ID})
+	result, err := e.bridge.Call(ctx, routebridge.Request{Operation: "probe", RouterDNS: e.config.RouterDNS, ID: id, Domain: c.Fault.Domain, Port: 443, Controls: e.config.Controls, ExpectedSnapshot: snapshot.Snapshot.ID})
 	status := "completed"
 	if err != nil {
 		status = "failed"

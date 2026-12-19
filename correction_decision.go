@@ -46,6 +46,9 @@ func assessRound(f Fault, e Evidence, controls []string) Decision {
 			if s.Route != route {
 				continue
 			}
+			if s.RouterDNS != e.Samples[0].RouterDNS {
+				return Decision{Code: "mixed_evidence"}
+			}
 			if s.NodeHash == "" || s.NodeHash != e.Snapshot.NodeHashes[route] || s.Time < e.Started || s.Time > e.Finished {
 				return Decision{Code: "mixed_evidence"}
 			}
@@ -128,6 +131,9 @@ func assessEvidence(f Fault, rounds []Evidence, controls []string, now int64) De
 		return d
 	}
 	previous := rounds[len(rounds)-2]
+	if len(previous.Samples) == 0 || previous.Samples[0].RouterDNS != latest.Samples[0].RouterDNS {
+		return Decision{Code: "mixed_evidence"}
+	}
 	if latest.Started-previous.Finished < correctionConfirmDelay || now-previous.Finished > correctionEvidenceAge {
 		return Decision{Code: "confirmation_window"}
 	}
@@ -150,6 +156,11 @@ var correctionReasons = map[string]string{
 	"cloud_unauthorized":      "规则服务授权未通过，尚未发布",
 	"rules_token_unavailable": "本机规则服务凭据不可用或权限不正确",
 	"cloud_invalid_response":  "规则服务返回的数据不完整，暂停继续操作",
+	"unsafe_address":          "解析到非公网目标，停止探测",
+	"router_dns_unavailable":  "路由器解析失败或缺少节点专用 DNS，未切换解析器",
+	"controller_unavailable":  "无法连接路由器内核",
+	"controller_rejected":     "内核拒绝读取状态",
+	"controller_invalid_json": "内核状态响应无法解析",
 	"runtime_file_mismatch":   "路由器保存配置与实际内核不一致，暂停自动操作",
 	"snapshot_changed":        "路由器配置或节点已变化，需要重新取证",
 	"configuration_busy":      "路由器正在进行另一项配置更新，稍后重试",

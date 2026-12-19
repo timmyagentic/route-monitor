@@ -190,3 +190,26 @@ POST /api/handling 的handled=true请求新增必填reason字符串，例如 {"d
 本项目源码采用 [MIT License](LICENSE)。
 
 第三方 Go 依赖与 Go 运行时遵循各自许可证，构建脚本会汇总到分发包的 `THIRD_PARTY_NOTICES.txt`；网站字体遵循各自的 [SIL Open Font License](https://route-monitor.timmyagentic.si/brand/fonts/INSTRUMENT-SANS-LICENSE.txt)。
+
+## 独立线路观测与纠偏诊断
+
+`route-monitor -diagnose` 只读查询现有 history.db，返回当前文件配置的纠偏模式、暂停状态、近七天普通探测完成/失败数、最近原因、发布尝试和应用、复验事件计数。运行服务的回环 `/healthz` 也带有 correction 对象。HTTP 状态与 ok 仍表示采集健康。discovery 的 failed 表示七天有失败而没有完成，mixed 表示两者都有，completed 表示探测流程完成，no_evidence 和 unknown 分别表示没有结果和读取失败。没有发布尝试不能证明发布接口健康。
+
+桥接程序支持 IN-NAME / IN-TYPE 及其 AND 组合。内核读取错误、规则语法不支持、实际不一致分别报告并停止。混合 DNS 环境可显式启用 `correction.routerDNS: true`（JSON 布尔值），先更新桥接并用 observe 验证。默认逐路 DoH 不变。新模式通过已认证的运行内核 DNS 查询遵循其规则集，检查问题、响应和全部 A 地址，固定同一公网地址对比三路。单域名、后缀、通配覆盖和 hosts 限制仍有效。共用解析只验证解析之后的差异，不能证明各路 DNS 健康。需要专用 proxy-server-nameserver。失败时不切换解析器，不混用两种模式的证据。
+
+### 固定出口的中转对照
+
+单独准备权限 0600 的本机 JSON，使用受信任的绝对路径。示例 IP 为文档占位，需使用实际公网 IPv4。以具名固定 IP 出口及零至六个独立中转为限。请提供能返回真实公网地址的 DNS 服务器，域名中转以 Trojan 为验收对象。
+
+```json
+{"profile":"/absolute/path/clash-verge.yaml","core":"/absolute/path/verge-mihomo","interface":"en0","resolver":"192.168.1.1","location":"home","exit":"Fixed","expectedIP":"203.0.113.1","relays":["Hop A","Hop B"]}
+```
+
+```sh
+route-monitor -data "$HOME/Library/Application Support/RouteMonitor" -quality "$HOME/paths.json"
+route-monitor -data "$HOME/Library/Application Support/RouteMonitor" -quality-report 168h
+```
+
+每次采样启动一次临时 Mihomo，节点参数经标准输入传递，使用本机回环短时监听。请仅在受信任的单用户环境运行。移除固定出口的原有中转作为基线，每个候选单独连接同一出口。并发比较到 www.cloudflare.com 和 chatgpt.com 的 HTTPS /cdn-cgi/trace，单请求 8 秒，不跟随跳转，不带登录信息。输出累计 TLS 就绪、首字节、总耗时（毫秒，0 表示未观测）、HTTP 状态与出口核验结果。失败阶段仅描述客户端所见，内核提前关闭隧道会显示 transport_error。探测不代表模型推理成功，不更改选择器或触发纠偏。
+
+quality.db 独立保存 90 天，写入时清除更早的线路样本，不操作 history.db。按观测位置、路径、端点指纹、目标分组。指纹只含接口、节点类型、地址和端口。统计仅涵盖已完成采样批次，未运行、休眠、配置或启动失败时缺测；采样命令退出非零需单独检查。Verified 仅计 HTTP 200 且出口匹配。总耗时分位数只用通过核验的样本，P95 至少 20 条、P99 至少 100 条。原始时间戳为 Unix 秒。持续观测可由用户的 launchd 定时执行上述单次命令（建议每五分钟），默认不注册任务。长期数据在本机保留，不对外上传。

@@ -132,7 +132,7 @@ func dohURL(runtime map[string]any) (string, error) {
 	return "", errors.New("supported_doh_required")
 }
 
-func explicitDNSPolicy(runtime map[string]any, domain string) bool {
+func protectedDNS(runtime map[string]any, domain string, routerDNS bool) bool {
 	match := func(pattern string) bool {
 		if pattern == "*" {
 			return !strings.Contains(domain, ".")
@@ -159,6 +159,9 @@ func explicitDNSPolicy(runtime map[string]any, domain string) bool {
 	dns, _ := runtime["dns"].(map[string]any)
 	if policies, ok := dns["nameserver-policy"].(map[string]any); ok {
 		for pattern := range policies {
+			if routerDNS && strings.HasPrefix(pattern, "rule-set:") {
+				continue
+			}
 			if match(pattern) {
 				return true
 			}
@@ -296,14 +299,19 @@ func awaitTunnel(ctx context.Context, proxy string) error {
 	return errors.New("probe_ready_failed")
 }
 
-func probeOne(ctx context.Context, proxy, doh, domain, route, nodeHash string, port, round int, control bool) Sample {
+func probeOne(ctx context.Context, proxy, doh, domain, route, nodeHash string, port, round int, control bool, pinned net.IP) Sample {
 	start := time.Now()
 	s := Sample{Route: route, NodeHash: nodeHash, Domain: domain, Round: round, Control: control, Status: "unknown", Stage: "dns", Time: start.Unix()}
-	dnsClient := proxyClient(proxy, "")
-	defer dnsClient.CloseIdleConnections()
-	resolve, cancel := context.WithTimeout(ctx, 5*time.Second)
-	ips, status := resolvePublic(resolve, dnsClient, doh, domain)
-	cancel()
+	ips, status := []net.IP{pinned}, "ok"
+	if pinned == nil {
+		dnsClient := proxyClient(proxy, "")
+		defer dnsClient.CloseIdleConnections()
+		resolve, cancel := context.WithTimeout(ctx, 5*time.Second)
+		ips, status = resolvePublic(resolve, dnsClient, doh, domain)
+		cancel()
+	} else {
+		s.RouterDNS = true
+	}
 	s.DNSStatus = status
 	if status != "ok" {
 		s.Millis = nowMillis(start)
@@ -373,12 +381,21 @@ func (b Bridge) Probe(ctx context.Context, req Request) (Response, error) {
 		return Response{}, errors.New("snapshot_changed")
 	}
 	for _, domain := range append(append([]string{}, req.Controls...), req.Domain) {
-		if explicitDNSPolicy(runtime, domain) {
+		if protectedDNS(runtime, domain, req.RouterDNS) {
 			return Response{}, errors.New("explicit_dns_policy")
 		}
 	}
-	doh, e := dohURL(runtime)
-	if e != nil {
+	var doh string
+	pinned := map[string]net.IP{}
+	if req.RouterDNS {
+		for _, host := range append(append([]string{}, req.Controls...), req.Domain) {
+			addr, err := routerAddress(ctx, runtime, host)
+			if err != nil {
+				return Response{}, err
+			}
+			pinned[host] = addr
+		}
+	} else if doh, e = dohURL(runtime); e != nil {
 		return Response{}, e
 	}
 	stage, e := os.MkdirTemp("", "route-monitor-probe-")
@@ -398,6 +415,11 @@ func (b Bridge) Probe(ctx context.Context, req Request) (Response, error) {
 	cfg, e := probeConfig(runtime, snap, ports)
 	if e != nil {
 		return Response{}, e
+	}
+	if req.RouterDNS {
+		if err := nodeDNS(cfg); err != nil {
+			return Response{}, err
+		}
 	}
 	y, e := yaml.Marshal(cfg)
 	if e != nil {
@@ -449,7 +471,7 @@ func (b Bridge) Probe(ctx context.Context, req Request) (Response, error) {
 					if coreCtx.Err() != nil {
 						return
 					}
-					s := probeOne(coreCtx, proxy, doh, domain, route, snap.NodeHashes[route], req.Port, i+1, domain != req.Domain)
+					s := probeOne(coreCtx, proxy, doh, domain, route, snap.NodeHashes[route], req.Port, i+1, domain != req.Domain, pinned[domain])
 					mu.Lock()
 					out.Samples = append(out.Samples, s)
 					mu.Unlock()

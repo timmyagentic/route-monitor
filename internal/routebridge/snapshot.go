@@ -171,8 +171,11 @@ func (b Bridge) load(ctx context.Context) (map[string]any, map[string]any, *Snap
 		}
 	}
 	actual, settingsHash, e := getCoreState(ctx, runtime)
-	if e != nil || !fileMatchesCore(runtimeRules, actual) {
-		return nil, nil, nil, errors.New("runtime_file_mismatch")
+	if e != nil {
+		return nil, nil, nil, e
+	}
+	if e = compareRules(runtimeRules, actual); e != nil {
+		return nil, nil, nil, e
 	}
 	var version struct {
 		Version string `json:"version"`

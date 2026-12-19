@@ -17,6 +17,7 @@ import (
 const MaxInput = 2 << 20
 
 type Request struct {
+	RouterDNS            bool     `json:"routerDNS,omitempty"`
 	Operation            string   `json:"operation"`
 	ID                   string   `json:"id"`
 	Domain               string   `json:"domain"`
@@ -44,6 +45,7 @@ type Snapshot struct {
 }
 
 type Sample struct {
+	RouterDNS  bool   `json:"routerDNS,omitempty"`
 	Route      string `json:"route"`
 	NodeHash   string `json:"nodeHash"`
 	Domain     string `json:"domain"`
