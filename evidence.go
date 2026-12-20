@@ -91,16 +91,27 @@ func (s *Store) saveContext(tx *sql.Tx, v Event) error {
 // Marks use the existing stream callbacks, never a new timer or a controller
 // request. Frame and event writes commit together, including empty snapshots.
 type collectionMark struct {
-	LogsOpen      *bool
-	At            int64
-	Stream, State string
-	Records       int
+	Previous, WaitMS, ParseUS int64
+	Bytes                     int
+	LogsOpen                  *bool
+	At                        int64
+	Stream, State             string
+	Records                   int
 }
 
 func (s *Store) writeMark(tx *sql.Tx, m collectionMark) error {
 	// If both streams stay down there are no frames to drive normal pruning.
 	if m.State == "connect_failed" || m.State == "disconnected" {
 		if _, err := tx.Exec("DELETE FROM collection_marks WHERE ts<?", m.At-7*86400); err != nil {
+			return err
+		}
+	}
+	if err := recordSamplingHour(tx, m); err != nil {
+		return err
+	}
+	if m.State != "frame" && m.State != "unparsed" && m.State != "detail_omitted" {
+		if _, err := tx.Exec(`INSERT INTO history_changes(ts,run,version,stream,state,records,wait_ms,previous_ts)
+    VALUES(?,?,?,?,?,?,NULLIF(?,0),NULLIF(?,0))`, m.At, s.run, version, m.Stream, m.State, m.Records, m.WaitMS, m.Previous); err != nil {
 			return err
 		}
 	}

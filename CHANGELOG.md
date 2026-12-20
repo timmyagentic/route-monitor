@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Retain UTC hourly and daily counters beyond the detail window. Add passive timeline, resource and disk evidence, low-space rollups and explicit gaps to read-only Agent queries.
+
 ## [0.3.1] - 2026-12-19
 
 - Back off independently after failed handshakes and dropped WebSockets, including immediate disconnects. Reset only after a minute of stability, cap the wait at one minute, and coalesce repeated dial failure marks.

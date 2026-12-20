@@ -22,6 +22,20 @@ bin="$HOME/Applications/Route Monitor.app/Contents/MacOS/route-monitor"
 
 服务在原库增加事件上下文和采集记录表，保留原设置和历史。约七天的滚动保留期不变。旧行的缺失信息不补猜。连接首末观测与真实开始时间分开，完整链保持内核返回顺序，部分敏感标签做替换。错误原因只保留白名单短语，不落整行日志。查询包含设备、域名、地址及节点等私有信息，请勿直接公开。覆盖记录能定位断流、未解析帧和已恢复的写入失败，无法补回未采集的历史。详见[查询契约与边界](.agents/skills/route-monitor/references/queries.md)。
 
+## 被动历史与空间保护（待发布）
+
+在现有采集回调中记录，沿用当前两条订阅。没有定时 SSH、额外控制器请求或自动测速。约七天的明细窗口不变。小时计数长期保留，按 UTC 汇成每日计数，另保留约 90 天的采集状态变化、30 天的分钟资源记录。已有历史只回填保留窗口中可确认的事实。
+
+```sh
+"$bin" -query rollups --bucket day --since 30d
+"$bin" -query rollups --kind sampling --bucket hour --since 2d
+"$bin" -query timeline --since 6h
+"$bin" -query runtime --since 1h
+"$bin" -query storage
+```
+
+数据库有效页达到 512 MiB 或所在卷可用空间低于 4 GiB 时暂停新增事件明细，仅保留计数及采集状态。整批写入越过预算也会撤回该批明细。低于 1 GiB 或不能确定可用空间时暂停采集写入，启动时空间不足则拒绝打开写库。恢复后从下次收到的数据继续，遗漏明细无法补录。预算只约束明细，汇总、索引和 WAL 仍会增长。原有手动操作与历史处理状态独立保留。
+
 ## 一句话安装
 
 > 请按 https://raw.githubusercontent.com/timmyagentic/route-monitor/main/INSTALL.md 在这台 Mac 安装最新正式版 Route Monitor，完成基础观察和后台服务验收；新安装保持持续纠偏关闭，保留已有配置、服务身份和历史，路由器规则不变，必要密钥与系统权限由我完成。

@@ -18,17 +18,17 @@ import (
 // This entry point must run before main loads credentials, opens a writable
 // store, starts recovery, or contacts a controller.
 type queryOptions struct {
-	op, database, id, stream, window string
-	start, end                       int64
-	limit, offset                    int
-	filters                          map[string]string
-	group                            []string
+	op, database, id, stream, window, bucket string
+	start, end                               int64
+	limit, offset                            int
+	filters                                  map[string]string
+	group                                    []string
 }
 
 type object = map[string]any
 
 var dimensions = []string{"kind", "device", "domain", "route", "node", "rule", "network", "port", "error", "destination_ip", "hop"}
-var operations = []string{"capabilities", "health", "coverage", "events", "connections", "errors", "evidence"}
+var operations = []string{"capabilities", "health", "coverage", "events", "connections", "errors", "evidence", "timeline", "runtime", "storage", "rollups"}
 
 func parseTime(s string) (int64, error) {
 	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
@@ -50,6 +50,7 @@ func parseQuery(args []string, now int64) (queryOptions, bool) {
 	f := flag.NewFlagSet("query", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	f.StringVar(&q.database, "database", "", "")
+	f.StringVar(&q.bucket, "bucket", "", "")
 	f.StringVar(&q.window, "window", "first", "")
 	f.StringVar(&q.id, "id", "", "")
 	f.StringVar(&q.stream, "stream", "", "")
@@ -80,18 +81,36 @@ func parseQuery(args []string, now int64) (queryOptions, bool) {
 	if badFlag {
 		return q, false
 	}
+	if q.bucket != "" && q.op != "rollups" {
+		return q, false
+	}
 	switch q.op {
 	case "capabilities":
 		return q, f.NFlag() == 0
-	case "health", "evidence":
+	case "health", "storage", "evidence":
 		extra := false
 		f.Visit(func(v *flag.Flag) {
 			if v.Name != "database" && !(q.op == "evidence" && v.Name == "id") {
 				extra = true
 			}
 		})
-		return q, !extra && (q.op == "health" || (q.id != "" && safeLabel(q.id) == q.id))
-	case "coverage":
+		return q, !extra && (q.op != "evidence" || (q.id != "" && safeLabel(q.id) == q.id))
+	case "rollups":
+		if q.bucket == "" {
+			q.bucket = "hour"
+		}
+		if !slices.Contains([]string{"hour", "day"}, q.bucket) || q.window != "first" || q.stream != "" || *group != "" {
+			return q, false
+		}
+		for key := range q.filters {
+			if key != "kind" && key != "route" && key != "error" {
+				return q, false
+			}
+		}
+	case "coverage", "timeline", "runtime":
+		if q.op == "runtime" && q.stream != "" {
+			return q, false
+		}
 		if q.window != "first" {
 			return q, false
 		}
@@ -106,7 +125,7 @@ func parseQuery(args []string, now int64) (queryOptions, bool) {
 	if p, ok := q.filters["port"]; ok && observedPort(p) == 0 {
 		return q, false
 	}
-	if k, ok := q.filters["kind"]; ok && k != "error" && k != "connection" {
+	if k, ok := q.filters["kind"]; ok && k != "error" && k != "connection" && !(q.op == "rollups" && k == "sampling" && len(q.filters) == 1) {
 		return q, false
 	}
 	if q.id != "" || *since != "" && *start != "" {
@@ -180,7 +199,7 @@ func runQuery(args []string, out io.Writer) int {
 		return encode("invalid_query")
 	}
 	if q.op == "capabilities" {
-		result["data"] = object{"operations": operations, "filters": dimensions, "max_limit": 500, "time_unit": "unix_seconds", "retention_days": 7, "read_only": true, "group_by_except": "hop", "windows": []string{"first", "overlap"}}
+		result["data"] = object{"operations": operations, "filters": dimensions, "max_limit": 500, "time_unit": "unix_seconds", "retention_days": 7, "runtime_days": 30, "timeline_days": 90, "rollup_buckets": []string{"hour", "day"}, "read_only": true, "group_by_except": "hop", "windows": []string{"first", "overlap"}}
 		return encode("")
 	}
 	if q.database == "" {
@@ -295,12 +314,21 @@ func queryHistory(tx *sql.Tx, q queryOptions, now int64, out object) error {
 		return err
 	}
 	modern := tables == 2
+	var history bool
+	if err := tx.QueryRow("SELECT count(*)=4 FROM sqlite_master WHERE type='table' AND name IN ('history_hours','history_minutes','history_changes','sampling_hours')").Scan(&history); err != nil {
+		return err
+	}
 	var earliest, latest *int64
 	if err := tx.QueryRow("SELECT min(ts),max(ts) FROM events").Scan(&earliest, &latest); err != nil {
 		return err
 	}
-	out["provenance"] = object{"source": "history.db", "first_retained_event": earliest, "last_retained_event": latest, "context_schema": modern}
+	out["provenance"] = object{"source": "history.db", "first_retained_event": earliest, "last_retained_event": latest, "context_schema": modern, "history_schema": history}
 	out["limitations"] = []string{"snapshots_may_miss_short_connections", "no_request_or_failure_rate", "error_node_unknown", "chain_is_not_verified_physical_path"}
+	if q.op == "storage" {
+		disk, err := historyStorage(tx, q.database, history)
+		out["data"] = disk
+		return err
+	}
 	if q.op == "health" {
 		return queryHealth(tx, modern, now, out)
 	}
@@ -312,6 +340,9 @@ func queryHistory(tx *sql.Tx, q queryOptions, now int64, out object) error {
 		out["query"] = object{"id": q.id}
 		out["data"] = rows
 		out["found"] = len(rows) > 0
+		if len(rows) == 0 {
+			out["limitations"] = append(out["limitations"].([]string), "unknown_or_expired_id")
+		}
 		return nil
 	}
 	if q.window == "overlap" {
@@ -322,9 +353,42 @@ func queryHistory(tx *sql.Tx, q queryOptions, now int64, out object) error {
 	if err != nil {
 		return err
 	}
+	if history {
+		var gap bool
+		err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM history_changes
+    WHERE state='recovered' AND previous_ts<? AND ts>=?)`, q.end, q.start).Scan(&gap)
+		if err != nil {
+			return err
+		}
+		coverage["storage_gap"] = gap
+		if gap {
+			coverage["status"] = "partial"
+		}
+	}
+	coverage["detail_window_exceeded"] = q.start < now-7*86400
+	if coverage["status"] != "observed" {
+		out["limitations"] = append(out["limitations"].([]string), "incomplete_or_unknown_coverage")
+	}
+	if history && q.start < now-7*86400 {
+		out["limitations"] = append(out["limitations"].([]string), "detail_retention_boundary")
+	}
 	out["coverage"] = coverage
 	var rows []object
-	if q.op == "coverage" {
+	if q.op == "rollups" || q.op == "runtime" || q.op == "timeline" {
+		if q.op == "rollups" {
+			out["bucket"] = q.bucket
+			out["bucket_timezone"] = "UTC"
+		}
+		if q.op != "timeline" {
+			out["limitations"] = append(out["limitations"].([]string), "whole_intersecting_buckets")
+		}
+		if history {
+			rows, err = historyPage(tx, q)
+		} else {
+			rows = []object{}
+			out["limitations"] = append(out["limitations"].([]string), "history_not_recorded")
+		}
+	} else if q.op == "coverage" {
 		rows = []object{}
 		if modern {
 			rows, err = selectObjects(tx, `SELECT seq,ts,run,version,stream,state,records,logs_open FROM collection_marks
@@ -340,6 +404,9 @@ func queryHistory(tx *sql.Tx, q queryOptions, now int64, out object) error {
 	if len(rows) > q.limit {
 		rows = rows[:q.limit]
 		page["next_offset"] = q.offset + q.limit
+	}
+	if len(rows) == 0 {
+		out["limitations"] = append(out["limitations"].([]string), "empty_page_not_proof_of_zero")
 	}
 	out["pagination"] = page
 	out["data"] = rows
