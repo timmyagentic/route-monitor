@@ -33,3 +33,21 @@ scripts/monitor.sh evidence --id 'conn:example-id'
 - coverage.status 为 unknown 时没有足够覆盖记录。partial 表示观测间隙、连接或写入异常、订阅缺失、未解析帧等。observed 表示窗口有快照且未见上述信号，不承诺全量或网络健康。gap_intervals 包括窗口边界到首末快照、相邻快照超过 10 秒的间隔，最多展示前 100 段，另有总数和截断标志。无快照时无法计算间隔。断开与恢复由时间线给出。安静的警告流没有独立心跳，logs_open 仅表示当时的订阅状态。未解析的警告也可能与连接无关。写入失败在下次成功提交时补记，进程意外终止可能没有结束标记。
 
 从 0.3.1 起，同一订阅连续握手失败时，首次记录 connect_failed，之后至少隔一分钟才再记录，重新连上后重新计数。connected / disconnected 仍按实际连接变化记录。interruptions 是中断相关标记数，不能据此还原重拨总次数。
+
+## 被动历史扩展
+
+仅在 capabilities 有对应操作时使用。明细或覆盖记录的保留窗口约为七天。history_schema 为 false 时没有可查询的扩展历史，不能将空结果当作零。例子中的相对时间在翻页时换成绝对起止时间。
+
+```sh
+scripts/monitor.sh rollups --bucket hour --since 24h --kind error --route DIRECT
+scripts/monitor.sh rollups --bucket day --since 30d --kind sampling
+scripts/monitor.sh timeline --since 2h --stream storage
+scripts/monitor.sh runtime --since 1h
+scripts/monitor.sh storage
+```
+
+- rollups 使用与窗口相交的完整 UTC 小时或日，按 kind、route、error 分组。first_seen 是首次写入明细的事件数，observations 是解析出的观测次数，重复快照中的同一连接可出现多次。omitted_observations 是省略明细的观测次数，不能作为独立连接数。backfilled 是从升级时仍存在的明细重建的数量，计入 first_seen。仅有回填时 observations 为空，混合时只包含新版记录的观测。两者都不能代表请求次数或成功率。
+- 另查 --kind sampling 获取小时或日的快照、空帧、日志订阅状态、已解析警告、未解析帧、中断、写失败和省略计数。无数据的时间桶不补零。历史中没有记录的丢失事件无法重建。
+- timeline 返回带运行实例的启停、连接、断开、失败、retry_wait 计划等待毫秒、存储模式和恢复记录。snapshot_gap 与 recovered 包含 previous_ts 到 ts 的区间，只要相交即可返回，即使恢复时刻在查询结束之后。间隔是观测空白，不能直接推断网络断开。中断期间的写失败总数归到首次失败时间，进程异常退出可能没有恢复行。
+- runtime 返回相交的完整分钟和运行实例。heap_bytes、wal_bytes、进程累计 cpu_ms 在该分钟首次回调时读取。free_bytes 为最低可用量，used_bytes 为观测到的有效页峰值。frame_bytes 统计成功记录的输入帧字节，max_parse_us 和 max_store_us 为解析和提交前写入路径的耗时峰值，后者包括等待写锁，不含最终提交。没有回调就没有新记录。
+- storage 仅查本地库、所在卷和最近状态。full、budget、low_disk、critical_disk、space_unknown 分别对应正常、明细额度、低空间、临界空间、可用空间未知。coverage 的 omitted_observations、paused_writes、storage_gap 与 detail_window_exceeded 联合说明缺失。长时间查询中 coverage 仅代表仍留存的短期详细覆盖记录。

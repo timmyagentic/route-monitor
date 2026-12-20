@@ -85,6 +85,9 @@ func (a *App) follow(ctx context.Context, kind string, dial func() (subscription
 	var lastFailureMark time.Time
 	for ctx.Err() == nil {
 		if delay := reconnectDelay(failures); delay > 0 {
+			if err := a.store.record(collectionMark{At: time.Now().Unix(), Stream: kind, State: "retry_wait", WaitMS: delay.Milliseconds()}, nil); err != nil {
+				a.health("storage", false, "采集状态写入失败")
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -153,7 +156,8 @@ func (a *App) readSubscription(ctx context.Context, kind string, conn subscripti
 		if e != nil {
 			break
 		}
-		now := time.Now().Unix()
+		started := time.Now()
+		now := started.Unix()
 		var events []Event
 		if kind == "connections" {
 			events, e = snapshot(data, now)
@@ -176,7 +180,7 @@ func (a *App) readSubscription(ctx context.Context, kind string, conn subscripti
 				continue
 			}
 		}
-		mark := collectionMark{At: now, Stream: kind, State: "frame", Records: len(events)}
+		mark := collectionMark{At: now, Stream: kind, State: "frame", Records: len(events), Bytes: len(data), ParseUS: time.Since(started).Microseconds()}
 		if kind == "connections" {
 			a.mu.Lock()
 			open := a.states["logs"].Connected

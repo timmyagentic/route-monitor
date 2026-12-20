@@ -62,6 +62,7 @@ type Probe struct {
 	Delay      int    `json:"delay"`
 }
 type Store struct {
+	historyState
 	missed    collectionMark
 	run       string
 	db        *sql.DB
@@ -75,6 +76,9 @@ func openStore(path string) (*Store, error) {
 		return nil, e
 	}
 	u := url.URL{Scheme: "file", Path: abs}
+	if free, err := volumeFree(abs); err != nil || free < pauseReserve {
+		return nil, errPaused
+	}
 	db, e := sql.Open("sqlite", u.String())
 	if e != nil {
 		return nil, e
@@ -109,6 +113,10 @@ func openStore(path string) (*Store, error) {
 		return nil, e
 	}
 	s := &Store{db: db, run: randomID()}
+	if e = s.initHistory(abs); e != nil {
+		db.Close()
+		return nil, e
+	}
 	if e = s.initCorrection(); e != nil {
 		db.Close()
 		return nil, e
@@ -127,37 +135,9 @@ func (s *Store) put(events []Event) error {
 	return s.record(collectionMark{}, events)
 }
 
-func (s *Store) record(mark collectionMark, events []Event) (err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	// If a transaction fails, keep one bounded outage marker until a commit succeeds.
-	defer func() {
-		if err != nil && mark.At != 0 {
-			if s.missed.Records == 0 {
-				s.missed = collectionMark{At: mark.At, Stream: "storage", State: "write_failed"}
-			}
-			s.missed.Records++
-		}
-	}()
-	tx, e := s.db.Begin()
-	if e != nil {
-		return e
-	}
-	defer tx.Rollback()
-	if s.missed.Records > 0 {
-		if err = s.writeMark(tx, s.missed); err != nil {
-			return err
-		}
-		if err = s.writeMark(tx, collectionMark{At: time.Now().Unix(), Stream: "storage", State: "recovered"}); err != nil {
-			return err
-		}
-	}
-	if mark.At != 0 {
-		if err = s.writeMark(tx, mark); err != nil {
-			return err
-		}
-	}
-	for _, v := range events {
+func (s *Store) saveEvents(tx *sql.Tx, events []Event, added []bool) error {
+	var e error
+	for i, v := range events {
 		result, err := tx.Exec(`INSERT INTO events VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`, v.ID, v.Domain, v.Source, v.Route, v.Rule, v.Kind, v.Error, v.Time)
 		if err != nil {
 			return err
@@ -166,6 +146,7 @@ func (s *Store) record(mark collectionMark, events []Event) (err error) {
 		if err != nil {
 			return err
 		}
+		added[i] = inserted > 0
 		if v.Kind == "connection" || (v.Network != "" && v.Port > 0) {
 			if _, e = tx.Exec(`INSERT INTO event_transport(id,network,port,node,download,seen,started) VALUES(?,?,?,?,?,?,?)
  ON CONFLICT(id) DO UPDATE SET download=MAX(download,excluded.download),seen=MAX(seen,excluded.seen),
@@ -198,6 +179,112 @@ func (s *Store) record(mark collectionMark, events []Event) (err error) {
 			}
 		}
 	}
+	return nil
+}
+
+func (s *Store) record(mark collectionMark, events []Event) (err error) {
+	started := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	failure := "write_failed"
+	// If a transaction fails, keep one bounded outage marker until a commit succeeds.
+	defer func() {
+		if err != nil && mark.At != 0 {
+			if s.missed.Records == 0 {
+				s.missed = collectionMark{At: mark.At, Stream: "storage", State: failure}
+			}
+			s.missed.Records++
+		}
+	}()
+	available, e := s.free()
+	if e != nil || available < pauseReserve {
+		failure = "critical_disk"
+		if e != nil {
+			failure = "space_unknown"
+		}
+		return errPaused
+	}
+	tx, e := s.db.Begin()
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	used, e := usedBytes(tx)
+	if e != nil {
+		return e
+	}
+	if s.missed.Records > 0 {
+		if err = s.writeMark(tx, s.missed); err != nil {
+			return err
+		}
+		if err = s.writeMark(tx, collectionMark{At: mark.At, Stream: "storage", State: "recovered", Previous: s.missed.At}); err != nil {
+			return err
+		}
+	}
+	if mark.At != 0 {
+		if err = s.writeMark(tx, mark); err != nil {
+			return err
+		}
+	}
+	mode := "full"
+	if available < detailReserve {
+		mode = "low_disk"
+	} else if used >= s.budget {
+		mode = "budget"
+	}
+	added := make([]bool, len(events))
+	if mode == "full" && len(events) > 0 {
+		if _, e = tx.Exec("SAVEPOINT detail"); e != nil {
+			return e
+		}
+		if e = s.saveEvents(tx, events, added); e != nil {
+			return e
+		}
+		used, e = usedBytes(tx)
+		if e != nil {
+			return e
+		}
+		if used > s.budget {
+			if _, e = tx.Exec("ROLLBACK TO detail"); e != nil {
+				return e
+			}
+			mode = "budget"
+			used, e = usedBytes(tx)
+			if e != nil {
+				return e
+			}
+		}
+		if _, e = tx.Exec("RELEASE detail"); e != nil {
+			return e
+		}
+	}
+	if e = recordHours(tx, events, added, mode == "full"); e != nil {
+		return e
+	}
+	if mark.At != 0 {
+		if mode != s.mode {
+			if e = s.writeMark(tx, collectionMark{At: mark.At, Stream: "storage", State: mode}); e != nil {
+				return e
+			}
+		}
+		if mark.Stream == "connections" && mark.State == "frame" && s.lastFrame > 0 && mark.At-s.lastFrame > 10 {
+			if e = s.writeMark(tx, collectionMark{At: mark.At, Stream: mark.Stream, State: "snapshot_gap", Previous: s.lastFrame}); e != nil {
+				return e
+			}
+		}
+		omitted := 0
+		if mode != "full" {
+			omitted = len(events)
+			if omitted > 0 {
+				if err = s.writeMark(tx, collectionMark{At: mark.At, Stream: "storage", State: "detail_omitted", Records: omitted}); err != nil {
+					return err
+				}
+			}
+		}
+		if e = s.recordMinute(tx, mark, mode, available, used, omitted, started); e != nil {
+			return e
+		}
+	}
 	now := time.Now().Unix()
 	prune := now-s.lastPrune > 3600 && (len(events) > 0 || mark.State == "frame")
 	if prune {
@@ -219,6 +306,12 @@ func (s *Store) record(mark collectionMark, events []Event) (err error) {
 		if _, e = tx.Exec(`DELETE FROM event_context WHERE id NOT IN (SELECT id FROM events)`); e != nil {
 			return e
 		}
+		if _, e = tx.Exec(`DELETE FROM history_minutes WHERE minute<?`, now-30*86400); e != nil {
+			return e
+		}
+		if _, e = tx.Exec(`DELETE FROM history_changes WHERE ts<?`, now-90*86400); e != nil {
+			return e
+		}
 		if _, e = tx.Exec(`DELETE FROM collection_marks WHERE ts<?`, now-7*86400); e != nil {
 			return e
 		}
@@ -228,6 +321,13 @@ func (s *Store) record(mark collectionMark, events []Event) (err error) {
 	}
 	if prune {
 		s.lastPrune = now
+	}
+	if mark.At != 0 {
+		s.mode = mode
+		s.lastMinute = mark.At / 60 * 60
+		if mark.Stream == "connections" && mark.State == "frame" {
+			s.lastFrame = mark.At
+		}
 	}
 	s.missed = collectionMark{}
 	return nil

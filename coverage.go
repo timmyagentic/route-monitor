@@ -17,6 +17,7 @@ func coverageSummary(tx *sql.Tx, start, end int64, modern, detail bool) (object,
 	}
 	defer rows.Close()
 	var first, last *int64
+	var omitted, paused int64
 	var frames, empty, logs, open, unparsed, interruptions, failed, gaps int64
 	var gapList []object
 	gap := func(from, to int64) {
@@ -59,6 +60,10 @@ func coverageSummary(tx *sql.Tx, start, end int64, modern, detail bool) (object,
 			unparsed++
 		case "connect_failed", "disconnected", "stopped":
 			interruptions++
+		case "detail_omitted":
+			omitted += n
+		case "critical_disk", "space_unknown":
+			paused += n
 		case "write_failed":
 			failed += n
 		}
@@ -70,11 +75,13 @@ func coverageSummary(tx *sql.Tx, start, end int64, modern, detail bool) (object,
 		gap(*last, end)
 	}
 	status := "partial"
-	if frames == 0 && logs == 0 && interruptions+unparsed+failed == 0 {
+	if frames == 0 && logs == 0 && interruptions+unparsed+failed+omitted+paused == 0 {
 		status = "unknown"
-	} else if frames > 0 && frames == open && gaps+unparsed+interruptions+failed == 0 {
+	} else if frames > 0 && frames == open && gaps+unparsed+interruptions+failed+omitted+paused == 0 {
 		status = "observed"
 	}
+	result["omitted_observations"] = omitted
+	result["paused_writes"] = paused
 	result["status"] = status
 	result["first_snapshot"] = first
 	result["last_snapshot"] = last
