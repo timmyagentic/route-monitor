@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **Contributor guide.** Clarify when to open a pull request and how to continue local work in the same worktree.
+
 ## [0.3.2] - 2026-12-20
 
 - Retain UTC hourly and daily counters beyond the detail window. Add passive timeline, resource and disk evidence, low-space rollups and explicit gaps to read-only Agent queries.
