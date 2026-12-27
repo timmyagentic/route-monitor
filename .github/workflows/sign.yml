@@ -43,7 +43,7 @@ jobs:
           spctl --assess --type execute "$app"
           widget="$app/Contents/PlugIns/RouteMonitorWidget.appex"
           codesign --verify --strict --all-architectures "$widget"
-          codesign -d --entitlements - "$widget" > "$RUNNER_TEMP/actual.plist"
+          codesign -d --entitlements - --xml "$widget" > "$RUNNER_TEMP/actual.plist"
           python3 - "$RUNNER_TEMP/actual.plist" <<'PYTHON'
           import plistlib, sys
           from pathlib import Path
