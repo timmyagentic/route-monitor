@@ -10,3 +10,8 @@
 6. 通过 `gh release download vVERSION --pattern 'RouteMonitor-*' --dir <新临时目录>` 下载远端产物，核对 SHA-256、文件大小、包内版本与签名，读取 tag 的目标 SHA 和 Release URL。只有远端字节一致才算分发完成。
 
 手工发布只使用当前仓库的 GitHub 权限，不自动部署服务、修改路由器、推送其他订阅或更改已安装客户端。若上传失败，检查同一个 Release 的现有资产后补齐，不盲目重建版本或覆盖已下载的包。
+
+
+## 集中签名
+
+也可在 main 手动运行 Sign Route Monitor 做不发布的签名验收。版本标签触发相同流程，并在 Actions 留下含 Linux 辅助程序的 ZIP、校验和与来源记录。Widget 单独保留沙盒和网络权限。仓库只保存受限的请求授权，Apple 私钥由独立服务托管。创建 GitHub Release 仍需单独授权。

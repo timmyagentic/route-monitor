@@ -1,0 +1,67 @@
+name: Sign Route Monitor
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  sign:
+    if: github.actor == 'timmyagentic' && (github.ref_type == 'tag' || github.ref == 'refs/heads/main')
+    environment: request-signing
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: go.mod
+      - name: Assemble an unsigned application and widget
+        run: |
+          python3 tools/check-release.py
+          version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "v$version"; fi
+          ./build.sh --prepare-signing
+      - uses: ./.github/actions/central-sign
+        id: signed
+        with:
+          profile: app
+          product: build/RouteMonitor/Route Monitor.app
+          client-id: ${{ secrets.DISPATCH_CLIENT_ID }}
+          private-key: ${{ secrets.DISPATCH_PRIVATE_KEY }}
+      - name: Check the app and widget before packaging Linux helpers
+        env:
+          RESULT: ${{ steps.signed.outputs.file }}
+        run: |
+          set -euo pipefail
+          app="build/RouteMonitor/Route Monitor.app"
+          mv "$app" "$RUNNER_TEMP/unsigned.app"
+          ditto -x -k "$RESULT" build/RouteMonitor
+          xcrun stapler validate "$app"
+          spctl --assess --type execute "$app"
+          widget="$app/Contents/PlugIns/RouteMonitorWidget.appex"
+          codesign --verify --strict --all-architectures "$widget"
+          codesign -d --entitlements - "$widget" > "$RUNNER_TEMP/actual.plist"
+          python3 - "$RUNNER_TEMP/actual.plist" <<'PYTHON'
+          import plistlib, sys
+          from pathlib import Path
+          if plistlib.loads(Path(sys.argv[1]).read_bytes()) != plistlib.loads(Path('macos-widget/Widget.entitlements').read_bytes()):
+              sys.exit("Widget entitlements changed")
+          PYTHON
+          bash tools/package-signed.sh
+          version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)
+          mkdir -p dist
+          name="RouteMonitor-$version-macOS.zip"
+          mv build/RouteMonitor-macOS.zip "dist/$name"
+          cd dist
+          shasum -a 256 "$name" > "$name.sha256"
+          printf '{"source_commit":"%s","asset":"%s","sha256":"%s"}\n' "$GITHUB_SHA" "$name" "$(cut -d' ' -f1 "$name.sha256")" > provenance.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        with:
+          name: RouteMonitor-notarized
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
