@@ -24,7 +24,7 @@ Before an authorized merge, inspect the diff and current reviews, fix material i
 
 ## Versions and releases
 
-Keep `main.go`, both version fields in `Info.plist`, and both release changelog headings consistent. Use a patch increment for maintenance releases; a feature or breaking version change should reflect the actual scope. Release preparation is separate from publication. Follow `docs/releasing.md`; publish only a signed, inspected package with its SHA-256, and download the GitHub asset to verify the delivered bytes. Do not overwrite an existing tag or asset. Signing stays on an authorized local Mac; never copy another project's secrets into CI.
+Keep `main.go`, both version fields in `Info.plist`, and both release changelog headings consistent. Use a patch increment for maintenance releases; a feature or breaking version change should reflect the actual scope. Release preparation is separate from publication. Follow `docs/releasing.md`; publish only a signed, inspected package with its SHA-256, and download the GitHub asset to verify the delivered bytes. Do not overwrite an existing tag or asset. Signing uses the authorized private service or an authorized local Mac. Keep Apple credentials out of this repository and its CI.
 
 ## Repository workflow and branch protection
 

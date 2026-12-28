@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Verify the notarized app and sandboxed widget before packaging the router helpers.
+
 - **Contributor guide.** Clarify when to open a pull request and how to continue local work in the same worktree.
 
 ## [0.3.2] - 2026-12-20
